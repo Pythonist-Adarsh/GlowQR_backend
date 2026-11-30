@@ -159,7 +159,7 @@ def extract_competitors_sync(text: str) -> list[str]:
         names = re.findall(r'\b([A-Z][a-z]+(?: [A-Z][a-z]+)+)\b', text)
         raw_list = list(dict.fromkeys(names))  # deduplicate preserving order
         filtered = _filter_names(raw_list)
-        print(f"[Competitors] Regex fallback found: {filtered}")
+        print(f"[Competitors][Low confidence] regex fallback found: {filtered}")
         return filtered
 
     raw_list = _parse_llm_json(llm_text)
@@ -177,15 +177,22 @@ async def extract_competitors(text: str) -> list[str]:
     return await asyncio.to_thread(extract_competitors_sync, text)
 
 
-def merge_competitor_counts(logs) -> list[dict]:
+def merge_competitor_counts(logs, branded_query: str | None = None, business_name: str | None = None) -> list[dict]:
     """
-    Merge competitor mentions across ALL queries and both engines.
+    Merge competitor mentions across ALL queries and both engines, except branded queries.
     Returns list of {name, count, total_answers} sorted by count desc.
     """
     counter: Counter = Counter()
     total_answers = 0
+    clean_biz_name = business_name.strip().lower() if business_name and business_name.strip() else None
 
     for log in logs:
+        # Skip branded query or any query mentioning the business name
+        query_text = log.query or ""
+        if branded_query and query_text == branded_query:
+            continue
+        if clean_biz_name and clean_biz_name in query_text.lower():
+            continue
         comp_raw = log.competitor_mentioned or ""
         if comp_raw in ("N/A", "No specific brands named", ""):
             total_answers += 1

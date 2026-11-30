@@ -68,8 +68,14 @@ async def get_latest_visibility(business_id: str, db: Session = Depends(get_db))
         if log.mentioned:
             engines[log.engine]["mentioned_count"] += 1
 
-    # Merge competitors across ALL queries and BOTH engines with counts
-    competitor_counts = merge_competitor_counts(logs)
+    # Compute branded query for this business to exclude from competitor counts
+    business = db.query(models.Business).filter(models.Business.id == business_id).first()
+    if not business:
+        return {"has_data": False}
+    location = format_location(business.area_locality, business.city)
+    branded_query = f"best {business.category} in {location}"
+    # Merge competitors across ALL queries and BOTH engines, excluding branded queries
+    competitor_counts = merge_competitor_counts(logs, branded_query=branded_query, business_name=business.name)
     # Top 5
     top_competitors = competitor_counts[:5]
 
