@@ -11,6 +11,7 @@ from services.storage_service import upload_logo_to_cloudinary
 from services.groq_service import extract_menu_from_image
 from services.email_service import send_qr_is_live
 from services.maps_lookup import lookup_business_from_maps
+from services import places_service
 from typing import Optional
 import os
 
@@ -297,6 +298,27 @@ async def complete_onboarding(db: Session = Depends(get_db), current_user: model
     if missing:
         raise HTTPException(status_code=400, detail={"error": "missing_required_fields", "fields": missing, "message": "Please complete steps 1 and 2 first"})
         
+    if (
+        business.place_id
+        and str(business.place_id).strip()
+        and not (business.baseline_review_count or 0)
+        and not (business.google_rating or 0)
+    ):
+        try:
+            details = places_service.fetch_place_details(
+                str(business.place_id).strip(),
+                fields=["id", "rating", "userRatingCount"],
+            )
+            if isinstance(details, dict):
+                if details.get("rating") is not None:
+                    business.google_rating = float(details["rating"])
+                if details.get("userRatingCount") is not None:
+                    count_val = int(details["userRatingCount"])
+                    business.review_count = count_val
+                    business.baseline_review_count = count_val
+        except Exception as e:
+            print(f"Place baseline lookup skipped on complete: {e}")
+
     business.is_onboarded = True
     business.onboarding_step = 6
     db.commit()

@@ -403,7 +403,11 @@ async def generate_reviews(
     business_type: str = None,
     **kwargs
 ):
-    selected_items = [item.strip().title() for item in selected_items] if selected_items else []
+    selected_items = [
+        s.title() if s.islower() else s
+        for s in (str(item).strip() for item in selected_items)
+        if s
+    ] if selected_items else []
     _bad_city = ("your city", "their city", "{", "}", "[", "<")
     business_location = (city or "").strip()
     if any(t in business_location.lower() for t in _bad_city):
@@ -450,7 +454,7 @@ async def generate_reviews(
     ]
     _minor_issues_nonfood = [
         "parking was a bit of a hassle",
-        "wait time was slightly more than expected",
+        "initial response took a little longer than expected",
         "it was quite busy when we visited",
         "took a little longer than usual to be attended to",
         "the queue was longer than expected",
@@ -660,6 +664,11 @@ async def generate_reviews(
         rating_instruction = "Reviews are positive. Vary tone naturally."
 
     category_detail_line = f"\n- Specific business type: {category_label.strip()}" if category_label and category_label.strip() else ""
+    _minor_imperfection_line = (
+        "- Waiting time context: around 10 minutes — mention naturally in 1 review as a minor imperfection if rating is 4 or below"
+        if not _is_nonfood_cat
+        else f"- Minor imperfection context (only if rating is 4 or below): {random.choice(_minor_issues_nonfood)} — mention naturally in 1 review"
+    )
 
     if plan == 'premium' or plan == 'trial':
         user_prompt = f"""
@@ -675,7 +684,7 @@ Business Details:
 
 
 {rating_instruction}
-- Waiting time context: around 10 minutes — mention naturally in 1 review as a minor imperfection if rating is 4 or below
+{_minor_imperfection_line}
 CATEGORY RULES — STRICTLY FOLLOW (NO EXCEPTIONS):
 ⚠️ OVERRIDE: place_word = "{place_word}" — use this exact word in all reviews, the word "restaurant" is completely forbidden in this entire response unless place_word is restaurant
 - This business is a "{effective_category}" — it is a {place_word}
