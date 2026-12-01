@@ -52,6 +52,8 @@ class Business(Base):
     name = Column(String, index=True)
     slug = Column(String, unique=True, index=True)
     category = Column(String, nullable=True)
+    category_label = Column(String, nullable=True)
+    business_type = Column(String, nullable=True)
     
     # Contact
     phone_number = Column(String, nullable=True)

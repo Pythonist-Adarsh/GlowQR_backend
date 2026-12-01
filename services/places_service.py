@@ -48,17 +48,20 @@ def autocomplete_search(query: str, session_token: str = None):
         print(f"Places Autocomplete Error: {e}")
         return []
 
-def fetch_place_details(place_id: str, session_token: str = None):
+def fetch_place_details(place_id: str, session_token: str = None, fields: list = None):
     """
     Fetch exact place details terminating the session token.
-    FieldMask uses Pro tier fields only.
+    FieldMask uses Pro tier fields only unless overridden via fields.
     """
     api_key = get_places_api_key()
+
+    default_mask = "id,displayName,rating,userRatingCount,formattedAddress,types,businessStatus,currentOpeningHours,photos,websiteUri,location,reviews,nationalPhoneNumber"
+    field_mask = ",".join(fields) if fields else default_mask
 
     url = f"https://places.googleapis.com/v1/places/{place_id}"
     headers = {
         "X-Goog-Api-Key": api_key,
-        "X-Goog-FieldMask": "id,displayName,rating,userRatingCount,formattedAddress,types,businessStatus,currentOpeningHours,photos,websiteUri,location,reviews,nationalPhoneNumber"
+        "X-Goog-FieldMask": field_mask
     }
     
     # Session token can be passed as a query param for place details in API (New)
@@ -74,6 +77,45 @@ def fetch_place_details(place_id: str, session_token: str = None):
         return res.json()
     except Exception as e:
         print(f"Places Details Error: {e}")
+        return None
+
+
+def text_search_place(query: str, lat: float = None, lng: float = None):
+    """
+    Resolve a place using Google Places Text Search (New) with optional lat/lng bias.
+    Requests ID and basic fields only; follow up with fetch_place_details.
+    """
+    api_key = get_places_api_key()
+
+    url = "https://places.googleapis.com/v1/places:searchText"
+    headers = {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": api_key,
+        "X-Goog-FieldMask": "places.id,places.displayName,places.formattedAddress,places.location"
+    }
+
+    payload = {
+        "textQuery": query,
+        "maxResultCount": 1
+    }
+    if lat is not None and lng is not None:
+        payload["locationBias"] = {
+            "circle": {
+                "center": {"latitude": lat, "longitude": lng},
+                "radius": 2000.0
+            }
+        }
+
+    try:
+        res = requests.post(url, json=payload, headers=headers, timeout=10)
+        if res.status_code != 200:
+            print(f"Places Text Search Error: {res.text}")
+        res.raise_for_status()
+        data = res.json()
+        places = data.get("places", [])
+        return places[0] if places else None
+    except Exception as e:
+        print(f"Places Text Search Exception: {e}")
         return None
 
 def fetch_nearby_competitors(lat: float, lng: float, radius: float, included_types: list, excluded_types: list = None):

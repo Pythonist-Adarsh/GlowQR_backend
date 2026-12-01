@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS businesses (
     name VARCHAR(255),
     slug VARCHAR(255) UNIQUE,
     category VARCHAR(100),
+    category_label TEXT,
+    business_type VARCHAR(50),
     phone_number VARCHAR(50),
     whatsapp_number VARCHAR(50),
     owner_email VARCHAR(255),
@@ -165,3 +167,7 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
     expires_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
+
+-- Stage 2 onboarding additive columns (safe no-op if already created above)
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS category_label TEXT;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS business_type VARCHAR(50);

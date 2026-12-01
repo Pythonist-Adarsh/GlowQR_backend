@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from services.storage_service import upload_logo_to_cloudinary
 from services.groq_service import extract_menu_from_image
 from services.email_service import send_qr_is_live
+from services.maps_lookup import lookup_business_from_maps
 from typing import Optional
 import os
 
@@ -134,14 +135,37 @@ async def step_2(
     db.refresh(business)
     return {"business": business, "logo_url": logo_url}
 
+@router.post("/lookup")
+def lookup_place(data: schemas.OnboardingLookupRequest, current_user: models.User = Depends(get_current_user)):
+    return lookup_business_from_maps(
+        user_id=current_user.id,
+        url=data.url,
+        place_id=data.place_id,
+    )
+
 @router.post("/step/3")
 def step_3(data: schemas.OnboardingStep3, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     valid_categories = ['restaurant', 'cafe', 'fastfood', 'bar', 'bakery', 'foodcourt', 'finedining', 'foodtruck', 'cloudkitchen', 'jewellery', 'tax / ca firm', 'education', 'hotel', 'spa', 'salon', 'retail', 'gym', 'medical', 'real_estate', 'doctor clinic', 'grocery/general retail', 'dental clinic', 'other']
-    if data.category.lower() not in valid_categories:
+    cat_lower = (data.category or '').lower().strip()
+    if cat_lower not in valid_categories:
         raise HTTPException(status_code=422, detail="Invalid category")
+
+    norm_btype = None
+    if data.business_type is not None and data.business_type.strip():
+        norm_btype = data.business_type.lower().strip()
+        if norm_btype not in ("food", "service"):
+            raise HTTPException(status_code=422, detail="business_type must be 'food' or 'service'")
         
     business = db.query(models.Business).filter(models.Business.owner_id == current_user.id).first()
-    business.category = data.category
+    if not business:
+        raise HTTPException(status_code=400, detail="Please complete Step 1 first")
+
+    business.category = "other" if cat_lower == "other" else data.category
+    if data.category_label is not None and data.category_label.strip():
+        business.category_label = data.category_label.strip()
+    else:
+        business.category_label = None
+    business.business_type = norm_btype
     business.price_range = data.price_range
     business.cuisine_speciality = data.cuisine_speciality
     business.dietary_options = data.dietary_options

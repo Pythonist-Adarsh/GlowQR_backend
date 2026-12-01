@@ -121,9 +121,15 @@ class OnboardingStep1(BaseModel):
 
 class OnboardingStep3(BaseModel):
     category: str
+    category_label: Optional[str] = None
+    business_type: Optional[str] = None
     price_range: Optional[str] = None
     cuisine_speciality: Optional[str] = None
     dietary_options: Optional[List[str]] = None
+
+class OnboardingLookupRequest(BaseModel):
+    url: Optional[str] = None
+    place_id: Optional[str] = None
 
 class OnboardingStep4(BaseModel):
     signature_dish: Optional[str] = None
@@ -173,6 +179,8 @@ class ReviewGenerationRequest(BaseModel):
     business_name: str
     tagline: Optional[str] = None
     category: str
+    category_label: Optional[str] = None
+    business_type: Optional[str] = None
     overall_rating: int
     food_rating: Optional[int] = None
     service_rating: Optional[int] = None
