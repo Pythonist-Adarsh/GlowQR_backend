@@ -214,6 +214,7 @@ async def step_5(
     welcome_msg: Optional[str] = Form(None),
     variants: Optional[str] = Form(None),
     language: Optional[str] = Form("English"),
+    nfc_card_id: Optional[str] = Form(None),
     logo: Optional[UploadFile] = File(None),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user)
@@ -224,6 +225,18 @@ async def step_5(
     business = db.query(models.Business).filter(models.Business.owner_id == current_user.id).first()
     if not business:
         raise HTTPException(status_code=400, detail="Please complete Step 1 first")
+
+    if nfc_card_id is not None:
+        clean_nfc = nfc_card_id.strip()
+        if not clean_nfc:
+            business.nfc_card_id = None
+        else:
+            if len(clean_nfc) > 50 or not re.match(r"^[A-Za-z0-9_-]+$", clean_nfc):
+                raise HTTPException(
+                    status_code=422,
+                    detail="NFC card ID must be 50 characters or fewer using only letters, numbers, hyphens, or underscores.",
+                )
+            business.nfc_card_id = clean_nfc
     
     animation_style = 'glow_float'
     if current_user.plan == 'basic':

@@ -103,6 +103,7 @@ class Business(Base):
     visibility_queries = Column(JSON, default=list)
     
     # Onboarding State
+    nfc_card_id = Column(String(50), nullable=True)
     onboarding_step = Column(Integer, default=0)
     is_onboarded = Column(Boolean, default=False)
     
