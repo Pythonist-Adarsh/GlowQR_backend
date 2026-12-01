@@ -52,6 +52,8 @@ class Business(Base):
     name = Column(String, index=True)
     slug = Column(String, unique=True, index=True)
     category = Column(String, nullable=True)
+    category_label = Column(String, nullable=True)
+    business_type = Column(String, nullable=True)
     
     # Contact
     phone_number = Column(String, nullable=True)
@@ -101,6 +103,7 @@ class Business(Base):
     visibility_queries = Column(JSON, default=list)
     
     # Onboarding State
+    nfc_card_id = Column(String(50), nullable=True)
     onboarding_step = Column(Integer, default=0)
     is_onboarded = Column(Boolean, default=False)
     

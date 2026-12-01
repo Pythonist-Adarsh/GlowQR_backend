@@ -482,16 +482,22 @@ def ai_insights(user: models.User = Depends(require_premium), db: Session = Depe
     feedbacks = db.query(models.NegativeFeedback).filter(models.NegativeFeedback.business_id == business.id).limit(10).all()
     feedback_text = " | ".join([f.feedback_text for f in feedbacks if f.feedback_text]) or "None"
     
-    prompt = f"""You are a restaurant business analyst. Analyze this data and give specific, actionable insights for a restaurant owner in India.
+    biz_category = getattr(business, "category_label", None) or business.category or "local business"
+    btype = (getattr(business, "business_type", None) or "").lower()
+    is_food = btype == "food" or (
+        not btype and any(k in (business.category or "").lower() for k in ["restaurant", "cafe", "food", "bar", "bakery", "qsr", "lounge", "dining", "kitchen"])
+    )
+    food_line = f"- Avg food rating: {round(avg_food, 1)}/5\n" if is_food else ""
 
-Restaurant: {business.name}, {business.city or 'India'}
+    prompt = f"""You are a business analyst specializing in {biz_category} businesses in India. Analyze this data and give specific, actionable insights for the business owner.
+
+Business: {business.name} ({biz_category}), {business.city or 'India'}
 Analysis period: Last 90 days
 
 DATA:
 - Total scans: {total_scans}
 - Avg overall rating: {round(avg_overall, 1)}/5
-- Avg food rating: {round(avg_food, 1)}/5
-- Avg service rating: {round(avg_service, 1)}/5  
+{food_line}- Avg service rating: {round(avg_service, 1)}/5  
 - Avg environment rating: {round(avg_env, 1)}/5
 - Negative feedbacks: {feedback_text}
 - Conversion rate: {round(conv_rate, 1)}%

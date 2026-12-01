@@ -53,6 +53,8 @@ def get_qr_page_data(slug: str, db: Session = Depends(get_db)):
         "menu_items": menu_items,
         "highlighted_dishes": business.highlighted_dishes or "",
         "business_category": business.category or "",
+        "category_label": getattr(business, "category_label", None),
+        "business_type": getattr(business, "business_type", None),
         "negative_filter_enabled": business.negative_filter_enabled,
         "review_language": business.review_language,
         "ai_variant_count": business.ai_variant_count or 3,
@@ -136,7 +138,9 @@ async def generate_review_endpoint(req: schemas.ReviewGenerationRequest, db: Ses
         selected_items=req.selected_items,
         plan=req.plan,
         city=req.city,
-        session_id=req.session_id
+        session_id=req.session_id,
+        category_label=req.category_label,
+        business_type=req.business_type,
     )
     
     return {"variants": variants, "language": req.language}

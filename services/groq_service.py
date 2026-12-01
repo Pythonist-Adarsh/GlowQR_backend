@@ -162,10 +162,10 @@ CATEGORY_LANGUAGE_MAP = {
         "avoid_words": ["food", "meal", "dinner", "dish", "haircut", "treatment"],
     },
     "other": {
-        "place_word": "place",
+        "place_word": "business",
         "visit_word": "visited",
         "experience_words": ["service", "staff", "experience", "quality", "value"],
-        "avoid_words": [],
+        "avoid_words": ["food", "meal", "dinner", "dish", "order", "menu"],
     },
     "real estate": {
         "place_word": "agency",
@@ -199,21 +199,64 @@ CATEGORY_LANGUAGE_MAP = {
     },
 }
 
-def get_category_context(category: str) -> dict:
+def _generic_category_context(business_type: str = None) -> dict:
+    if (business_type or "").lower().strip() == "food":
+        return {
+            "place_word": "place",
+            "visit_word": "visited",
+            "experience_words": ["food", "taste", "service", "quality", "value"],
+            "avoid_words": ["appointment", "session", "treatment", "consultation"],
+        }
+    return {
+        "place_word": "business",
+        "visit_word": "visited",
+        "experience_words": ["service", "staff", "experience", "quality", "value"],
+        "avoid_words": ["food", "meal", "dinner", "dish", "order", "menu"],
+    }
+
+
+def get_category_context(category: str, category_label: str = None, business_type: str = None) -> dict:
     if not category:
-        print(f"[CRITICAL] get_category_context called with empty category — falling back to 'other'")
-        return CATEGORY_LANGUAGE_MAP["other"]
+        print(f"[CRITICAL] get_category_context called with empty category — using generic context")
+        return _generic_category_context(business_type)
     category_normalized = category.lower().strip().replace(" ", "").replace("-", "").replace("_", "")
+    if category_normalized == "other":
+        return _generic_category_context(business_type)
+
+    known_aliases = {
+        "cafe": "cafe / coffee shop",
+        "fastfood": "fast food / qsr",
+        "bar": "bar / lounge",
+        "bakery": "bakery / dessert shop",
+        "foodcourt": "food court",
+        "finedining": "fine dining",
+        "foodtruck": "food truck",
+        "cloudkitchen": "cloud kitchen",
+        "jewellery": "bridal & festive jewellery",
+    }
+    if category_normalized in known_aliases:
+        return CATEGORY_LANGUAGE_MAP[known_aliases[category_normalized]]
+
     for key in CATEGORY_LANGUAGE_MAP:
+        if key == "other":
+            continue
         key_normalized = key.lower().replace(" ", "").replace("-", "").replace("_", "")
         if key_normalized == category_normalized:
             return CATEGORY_LANGUAGE_MAP[key]
+
+    import re as _re
     category_lower = category.lower().strip()
     for key in CATEGORY_LANGUAGE_MAP:
-        if key in category_lower or category_lower in key:
+        if key == "other":
+            continue
+        if _re.search(r'(?<!\w)' + _re.escape(key) + r'(?!\w)', category_lower):
             return CATEGORY_LANGUAGE_MAP[key]
-    print(f"[CRITICAL] Unrecognized category '{category}' — no match in CATEGORY_LANGUAGE_MAP, falling back to 'other'")
-    return CATEGORY_LANGUAGE_MAP["other"]
+    for alias, target_key in known_aliases.items():
+        if _re.search(r'(?<!\w)' + _re.escape(alias) + r'(?!\w)', category_lower):
+            return CATEGORY_LANGUAGE_MAP[target_key]
+
+    print(f"[INFO] Custom/unrecognized category '{category}' (label='{category_label}') — using generic context")
+    return _generic_category_context(business_type)
 
 SYSTEM_PROMPT = """You are generating Google reviews on behalf of real customers for a local Indian business.
 
@@ -356,6 +399,8 @@ async def generate_reviews(
     city: str = None,
     session_id: str = None,
     return_debug: bool = False,
+    category_label: str = None,
+    business_type: str = None,
     **kwargs
 ):
     selected_items = [item.strip().title() for item in selected_items] if selected_items else []
@@ -384,10 +429,17 @@ async def generate_reviews(
         "My colleague suggested this place",
         "Visited on a lazy Sunday",
     ]
-    _storyteller_contexts = [
+    _storyteller_contexts_food = [
         "anniversary dinner", "birthday celebration", "team lunch",
         "date night", "family outing", "friend's get-together",
         "office party", "cousin's visit", "college reunion", "casual hangout"
+    ]
+    _storyteller_contexts_nonfood_default = [
+        "on a friend's recommendation",
+        "after seeing their reviews online",
+        "while looking for a reliable place nearby",
+        "for a regular requirement",
+        "on a colleague's suggestion",
     ]
     _minor_issues_food = [
         "parking was a bit of a hassle",
@@ -404,7 +456,7 @@ async def generate_reviews(
         "the queue was longer than expected",
     ]
 
-    _negative_experiences = [
+    _negative_experiences_food = [
         "the food was cold when it arrived",
         "the staff was quite inattentive",
         "waited way too long for the order",
@@ -413,6 +465,16 @@ async def generate_reviews(
         "the place was not clean",
         "very poor value for money",
         "the staff was rude when we complained",
+    ]
+    _negative_experiences_nonfood = [
+        "the service was very slow and unorganized",
+        "the staff was quite inattentive",
+        "waited way too long to be attended to",
+        "the quality was not what I expected",
+        "had an issue and no one followed up or apologized",
+        "the place was not well maintained",
+        "very poor value for money",
+        "the staff was rude when we raised a concern",
     ]
 
     _disappointed_closings = [
@@ -424,11 +486,20 @@ async def generate_reviews(
         "hope they fix these issues",
     ]
 
-    cat_ctx = get_category_context(category)
+    cat_ctx = get_category_context(category, category_label=category_label, business_type=business_type)
+    effective_category = (category_label or "").strip() or category
 
-    # Bug 2: use category-appropriate minor issues, never food/seating words for non-food
-    _is_nonfood_cat = cat_ctx["place_word"].lower() not in ["restaurant", "fine dining", "cafe", "food court", "food truck", "bakery"]
+    norm_btype = (business_type or "").lower().strip()
+    if norm_btype == "service":
+        _is_nonfood_cat = True
+    elif norm_btype == "food":
+        _is_nonfood_cat = False
+    else:
+        _is_nonfood_cat = cat_ctx["place_word"].lower() not in ["restaurant", "fine dining", "cafe", "food court", "food truck", "bakery"]
+
     _minor_issues = _minor_issues_nonfood if _is_nonfood_cat else _minor_issues_food
+    _negative_experiences = _negative_experiences_nonfood if _is_nonfood_cat else _negative_experiences_food
+    _storyteller_contexts = list(_storyteller_contexts_nonfood_default) if _is_nonfood_cat else list(_storyteller_contexts_food)
 
     if cat_ctx["place_word"] == "firm":
         _storyteller_contexts = [
@@ -467,6 +538,46 @@ async def generate_reviews(
             "to sell our old property",
             "for a site visit",
             "after seeing their property listings online",
+        ]
+    elif cat_ctx["place_word"] == "salon":
+        _storyteller_contexts = [
+            "ahead of a family function this weekend",
+            "for my regular grooming session",
+            "on a friend's recommendation",
+            "after seeing their styling work online",
+            "for a haircut and cleanup before an event",
+        ]
+    elif cat_ctx["place_word"] == "spa":
+        _storyteller_contexts = [
+            "after a hectic work week",
+            "for a weekend relaxation session",
+            "on a friend's recommendation",
+            "as a relaxing break",
+            "after reading good reviews online",
+        ]
+    elif cat_ctx["place_word"] == "gym":
+        _storyteller_contexts = [
+            "to restart my fitness routine",
+            "on a colleague's recommendation",
+            "while looking for a gym near home",
+            "to stay consistent with workouts",
+            "after trying a trial session",
+        ]
+    elif cat_ctx["place_word"] == "hotel":
+        _storyteller_contexts = [
+            "during a weekend family trip",
+            "on a business trip to the city",
+            "for a short stay",
+            "while attending a family event nearby",
+            "after reading positive reviews online",
+        ]
+    elif cat_ctx["place_word"] in ("store", "mart") and "jewellery" not in category.lower():
+        _storyteller_contexts = [
+            "for weekend shopping",
+            "while picking up daily essentials",
+            "on a neighbour's recommendation",
+            "after spotting the store nearby",
+            "for family shopping",
         ]
 
     if cat_ctx["place_word"] == "store" and "jewellery" in category.lower():
@@ -516,6 +627,12 @@ async def generate_reviews(
     items_list = selected_items[:5] if selected_items else []
     services_str = ", ".join(items_list) if items_list else "general experience"
     value_perception = kwargs.get("value_perception", "")
+    _quality_focus = "service quality" if _is_nonfood_cat else "food quality"
+    _failure_examples = (
+        "poor service quality, rude staff, long wait, unaddressed mistakes etc."
+        if _is_nonfood_cat
+        else "cold food, rude staff, long wait, wrong order etc."
+    )
 
     if overall_rating == 5:
         rating_instruction = "All reviews are positive. Vary tone — not everyone is equally enthusiastic."
@@ -528,25 +645,27 @@ async def generate_reviews(
 - 1 review (if premium): neutral tone — not bad, not great
 - Do NOT make these sound positive. Honest, balanced, slightly underwhelmed tone."""
     elif overall_rating == 2:
-        rating_instruction = """Rating is 2/5 — below average experience. Reviews must reflect genuine disappointment:
-- Mention specific issues (slow service, food quality, wait time, value for money)
+        rating_instruction = f"""Rating is 2/5 — below average experience. Reviews must reflect genuine disappointment:
+- Mention specific issues (slow service, {_quality_focus}, wait time, value for money)
 - Tone: disappointed but not aggressive — like a real customer who expected better
 - 1 review can say they might give it another chance, others are doubtful
 - Do NOT sugarcoat. These must read as genuinely critical reviews."""
     elif overall_rating == 1:
-        rating_instruction = """Rating is 1/5 — very poor experience. Reviews must be clearly negative:
+        rating_instruction = f"""Rating is 1/5 — very poor experience. Reviews must be clearly negative:
 - Strong disappointment — something went clearly wrong
-- Mention specific failures: cold food, rude staff, long wait, wrong order etc.
+- Mention specific failures: {_failure_examples}
 - Tone: frustrated but still factual — not abusive, just honest and critical
 - Do NOT add any positive spin. These are genuine 1-star reviews."""
     else:
         rating_instruction = "Reviews are positive. Vary tone naturally."
 
+    category_detail_line = f"\n- Specific business type: {category_label.strip()}" if category_label and category_label.strip() else ""
+
     if plan == 'premium' or plan == 'trial':
         user_prompt = f"""
 Business Details:
 - Name: {business_name}
-- Category: {category}
+- Category: {effective_category}{category_detail_line}
 {city_line}
 - Customer's selected items: {services_str}
 - MANDATORY ITEMS RULE: If items are provided above, you MUST mention them naturally across the reviews. Do NOT mention all of them in every review as it sounds robotic. Instead, split them up! For example, mention 1-2 items in Review 1, a different item in Review 2, etc. NEVER use the exact same comma-separated string in multiple reviews. Make it sound completely natural and varied.
@@ -559,11 +678,11 @@ Business Details:
 - Waiting time context: around 10 minutes — mention naturally in 1 review as a minor imperfection if rating is 4 or below
 CATEGORY RULES — STRICTLY FOLLOW (NO EXCEPTIONS):
 ⚠️ OVERRIDE: place_word = "{place_word}" — use this exact word in all reviews, the word "restaurant" is completely forbidden in this entire response unless place_word is restaurant
-- This business is a "{category}" — it is a {place_word}
+- This business is a "{effective_category}" — it is a {place_word}
 - The word "restaurant" is COMPLETELY BANNED in all reviews unless {place_word} is literally "restaurant"
 - The word "dinner" is COMPLETELY BANNED in all reviews unless {place_word} is "restaurant" or "fine dining"
 - NEVER use these words in ANY of the reviews: {avoid_str}
-- Every review must sound like a real customer of a {place_word} — not a restaurant customer
+- Every review must sound like a real customer of a {effective_category if category_label and category_label.strip() else place_word} — not a restaurant customer
 
 Generate exactly 5 reviews following the STRUCTURE RANDOMIZATION rules.
 Use these UNIQUE SEEDS for this scan — mandatory, do not ignore:
@@ -593,7 +712,7 @@ Output ONLY a valid JSON array of exactly 5 strings. No explanation, no markdown
         user_prompt = f"""
 Business Details:
 - Name: {business_name}
-- Category: {category}
+- Category: {effective_category}{category_detail_line}
 -{city_line}
 - Customer's selected items: {services_str}
 - MANDATORY ITEMS RULE: If items are provided above, you MUST mention them naturally across the reviews. Do NOT mention all of them in every review as it sounds robotic. Instead, split them up! For example, mention 1-2 items in Review 1, a different item in Review 2, etc. NEVER use the exact same comma-separated string in multiple reviews. Make it sound completely natural and varied.
@@ -605,11 +724,11 @@ Business Details:
 
 CATEGORY RULES — STRICTLY FOLLOW (NO EXCEPTIONS):
 ⚠️ OVERRIDE: place_word = "{place_word}" — use this exact word in all reviews, the word "restaurant" is completely forbidden in this entire response unless place_word is restaurant
-- This business is a "{category}" — it is a {place_word}
+- This business is a "{effective_category}" — it is a {place_word}
 - The word "restaurant" is COMPLETELY BANNED in all reviews unless {place_word} is literally "restaurant"
 - The word "dinner" is COMPLETELY BANNED in all reviews unless {place_word} is "restaurant" or "fine dining"
 - NEVER use these words in ANY of the reviews: {avoid_str}
-- Every review must sound like a real customer of a {place_word} — not a restaurant customer
+- Every review must sound like a real customer of a {effective_category if category_label and category_label.strip() else place_word} — not a restaurant customer
 
 Generate exactly 3 reviews following the STRUCTURE RANDOMIZATION rules.
 Use these UNIQUE SEEDS for this scan — mandatory, do not ignore:
@@ -637,8 +756,8 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
         variant_count = 3
 
     _place = cat_ctx["place_word"]
-    _non_dining = _place.lower() not in ["restaurant", "fine dining"]
-    print(f"[DEBUG] category={category}, place_word={_place}, non_dining={_non_dining}")
+    _non_dining = _is_nonfood_cat or _place.lower() not in ["restaurant", "fine dining"]
+    print(f"[DEBUG] category={category}, label={category_label}, business_type={business_type}, place_word={_place}, non_dining={_non_dining}")
 
     max_retries = 3
     final_reviews = []
@@ -733,11 +852,10 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                 print(f"[DEBUG] Attempt {attempt+1}: None of the items were mentioned in ANY review!")
                 is_valid = False
             # Bug 2: for non-food categories, retry if banned food words appear
-            if is_valid and _is_nonfood_cat:
-                food_hit_variants = [v for v in cleaned if _food_re.search(v)]
-                if food_hit_variants:
-                    print(f"[DEBUG] Attempt {attempt+1}: {len(food_hit_variants)} non-food variant(s) contain food words, retrying...")
-                    is_valid = False
+            food_hit_variants = [v for v in cleaned if _food_re.search(v)] if _is_nonfood_cat else []
+            if food_hit_variants:
+                print(f"[DEBUG] Attempt {attempt+1}: {len(food_hit_variants)} non-food variant(s) contain food words, retrying...")
+                is_valid = False
             if is_valid and len(cleaned) >= variant_count:
                 unique_reviews = set(cleaned)
                 if len(unique_reviews) < len(cleaned):
@@ -753,6 +871,11 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                 continue
                 
             if not is_valid and attempt == max_retries - 1:
+                if _is_nonfood_cat and food_hit_variants:
+                    print(f"[CRITICAL WARNING] All {max_retries} attempts matched non-food food-word filter; using get_fallback_review().")
+                    _log_ai_event(business_name, category, "fallback", "nonfood_banned_words_exhausted")
+                    final_reviews = [get_fallback_review(business_name, 'hinglish' if i >= 3 else 'english', i, selected_items) for i in range(variant_count)]
+                    break
                 print(f"[CRITICAL WARNING] Review generation failed to include all items or avoid duplicates after {max_retries} attempts.")
 
             enforced = []
