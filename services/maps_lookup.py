@@ -15,6 +15,7 @@ CACHE_TTL_SECONDS = 24 * 60 * 60
 MAX_REDIRECTS = 5
 REQUEST_TIMEOUT_SECONDS = 5
 MAX_RESPONSE_BYTES = 512 * 1024
+MAX_CACHE_ENTRIES = 1000
 
 LOOKUP_PLACE_FIELDS = [
     "id",
@@ -196,6 +197,8 @@ def is_allowed_google_maps_url(url: str) -> bool:
         return True
     if host == "goo.gl" and path.startswith("/maps"):
         return True
+    if host == "search.google.com" and path.startswith("/local/writereview"):
+        return True
     if host in _ALLOWED_PATH_HOSTS and (path.startswith("/maps") or path.startswith("/local/writereview")):
         return True
     return False
@@ -299,15 +302,6 @@ def resolve_google_maps_url(
                     return None, "Link redirects outside Google Maps"
                 current_url = next_url
                 continue
-
-            if hasattr(resp, "iter_content"):
-                total_bytes = 0
-                for chunk in resp.iter_content(chunk_size=8192):
-                    if not chunk:
-                        continue
-                    total_bytes += len(chunk)
-                    if total_bytes > MAX_RESPONSE_BYTES:
-                        return None, "Response exceeded maximum allowed size"
 
             return current_url, None
         except Exception:
@@ -479,6 +473,15 @@ def _format_lookup_payload(details: dict[str, Any], cached: bool = False) -> dic
     }
 
 
+def _store_cache(place_id: str, now: float, payload: dict[str, Any]) -> None:
+    if place_id in _PLACE_CACHE:
+        _PLACE_CACHE.pop(place_id, None)
+    while len(_PLACE_CACHE) >= MAX_CACHE_ENTRIES:
+        oldest_key = min(_PLACE_CACHE, key=lambda k: _PLACE_CACHE[k][0])
+        _PLACE_CACHE.pop(oldest_key, None)
+    _PLACE_CACHE[place_id] = (now, payload)
+
+
 def lookup_business_from_maps(
     user_id: int,
     url: Optional[str] = None,
@@ -503,15 +506,23 @@ def lookup_business_from_maps(
         if raw_input.startswith("ChIJ") and " " not in raw_input and "/" not in raw_input:
             resolved_place_id = raw_input
         else:
-            resolved_url, err = resolve_google_maps_url(
-                raw_input,
-                http_get=http_get,
-                dns_resolver=dns_resolver,
-            )
-            if err or not resolved_url:
-                return {"found": False, "reason": err or "Could not resolve that Google Maps link"}
-            hints = extract_place_hints(resolved_url)
-            resolved_place_id = hints.get("place_id")
+            if not is_allowed_google_maps_url(raw_input):
+                return {"found": False, "reason": "Please enter a valid Google Maps link"}
+            if (urlparse(raw_input).path or "").startswith("/local/writereview"):
+                direct_hints = extract_place_hints(raw_input)
+                if direct_hints.get("place_id"):
+                    resolved_place_id = direct_hints["place_id"]
+
+            if not resolved_place_id:
+                resolved_url, err = resolve_google_maps_url(
+                    raw_input,
+                    http_get=http_get,
+                    dns_resolver=dns_resolver,
+                )
+                if err or not resolved_url:
+                    return {"found": False, "reason": err or "Could not resolve that Google Maps link"}
+                hints = extract_place_hints(resolved_url)
+                resolved_place_id = hints.get("place_id")
 
     now = time.time()
     if resolved_place_id and resolved_place_id in _PLACE_CACHE:
@@ -542,7 +553,7 @@ def lookup_business_from_maps(
             return {"found": False, "reason": "Could not fetch business details from Google Places"}
 
         payload = _format_lookup_payload(details, cached=False)
-        _PLACE_CACHE[resolved_place_id] = (now, payload)
+        _store_cache(resolved_place_id, now, payload)
         return payload
     except Exception:
         return {"found": False, "reason": "Google Places lookup failed. Please fill the fields manually."}

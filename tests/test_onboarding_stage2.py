@@ -271,6 +271,8 @@ class TestStage2OnboardingAndGroq(unittest.IsolatedAsyncioTestCase):
             "http://127.0.0.1:8000/maps",                 # IP + http rejected
             "https://google.com/search?q=something",      # non-maps path rejected
             "ftp://maps.google.com/maps",                 # non-https scheme rejected
+            "https://search.google.com/search?q=test",    # non-writereview path on search.google.com rejected
+            "https://search.google.com/",                 # root path on search.google.com rejected
         ]
         for uid, bad_url in enumerate(bad_urls, start=1):
             with patch.object(maps_lookup.places_service, "text_search_place") as mock_ts:
@@ -341,7 +343,7 @@ class TestStage2OnboardingAndGroq(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res2["found"])
         self.assertIn("too many redirects", res2["reason"].lower())
 
-    def test_lookup_caps_response_size(self):
+    def test_lookup_caps_content_length_and_allows_large_chunked_response(self):
         def huge_content_length(url, **kwargs):
             return SimpleNamespace(
                 status_code=200,
@@ -358,22 +360,96 @@ class TestStage2OnboardingAndGroq(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res["found"])
         self.assertIn("size", res["reason"].lower())
 
-        def huge_stream(url, **kwargs):
+        def large_chunked_page(url, **kwargs):
             return SimpleNamespace(
                 status_code=200,
-                headers={},
-                iter_content=lambda chunk_size=8192: [b"x" * (maps_lookup.MAX_RESPONSE_BYTES + 1)],
+                headers={"Transfer-Encoding": "chunked"},
+                iter_content=lambda chunk_size=8192: [b"x" * (maps_lookup.MAX_RESPONSE_BYTES + 4096)],
                 close=lambda: None,
             )
 
-        res2 = maps_lookup.lookup_business_from_maps(
-            user_id=31,
-            url="https://www.google.com/maps/place/Test",
-            http_get=huge_stream,
+        resolved_url, err = maps_lookup.resolve_google_maps_url(
+            "https://www.google.com/maps/place/Large+Place/@26.85,80.95,17z",
+            http_get=large_chunked_page,
             dns_resolver=_public_dns,
         )
-        self.assertFalse(res2["found"])
-        self.assertIn("size", res2["reason"].lower())
+        self.assertIsNone(err)
+        self.assertEqual(resolved_url, "https://www.google.com/maps/place/Large+Place/@26.85,80.95,17z")
+
+    def test_lookup_writereview_placeid_short_circuit_and_gpage_redirect(self):
+        mock_details = {
+            "id": "ChIJxxx",
+            "displayName": {"text": "Direct Review Business"},
+            "rating": 4.8,
+            "userRatingCount": 42,
+            "formattedAddress": "10 Main St, Lucknow",
+            "primaryType": "cafe",
+            "types": ["cafe"],
+            "addressComponents": [{"longText": "Lucknow", "types": ["locality"]}],
+        }
+        called_http = []
+        called_dns = []
+
+        with patch.object(maps_lookup.places_service, "fetch_place_details", return_value=mock_details) as mock_pd:
+            res = maps_lookup.lookup_business_from_maps(
+                user_id=40,
+                url="https://search.google.com/local/writereview?placeid=ChIJxxx",
+                http_get=lambda *a, **kw: called_http.append(a[0]),
+                dns_resolver=lambda *a, **kw: called_dns.append(a[0]),
+            )
+            self.assertTrue(res["found"])
+            self.assertEqual(res["place_id"], "ChIJxxx")
+            self.assertEqual(res["category"], "cafe")
+            self.assertEqual(called_http, [])
+            self.assertEqual(called_dns, [])
+            mock_pd.assert_called_once_with("ChIJxxx", fields=maps_lookup.LOOKUP_PLACE_FIELDS)
+
+        def gpage_redirect(url, **kwargs):
+            if "g.page" in url:
+                return SimpleNamespace(
+                    status_code=302,
+                    headers={"Location": "https://search.google.com/local/writereview?placeid=ChIJgpage123"},
+                    close=lambda: None,
+                )
+            return SimpleNamespace(status_code=200, headers={}, close=lambda: None)
+
+        gpage_details = {**mock_details, "id": "ChIJgpage123"}
+        with patch.object(maps_lookup.places_service, "text_search_place") as mock_ts, \
+             patch.object(maps_lookup.places_service, "fetch_place_details", return_value=gpage_details) as mock_pd:
+            res2 = maps_lookup.lookup_business_from_maps(
+                user_id=41,
+                url="https://g.page/r/CdEfgHIjkLMn/review",
+                http_get=gpage_redirect,
+                dns_resolver=_public_dns,
+            )
+            self.assertTrue(res2["found"])
+            self.assertEqual(res2["place_id"], "ChIJgpage123")
+            mock_ts.assert_not_called()
+            mock_pd.assert_called_once_with("ChIJgpage123", fields=maps_lookup.LOOKUP_PLACE_FIELDS)
+
+    def test_lookup_cache_capped_at_1000_evicts_oldest(self):
+        fake_time = [1000.0]
+
+        def fake_details(place_id, fields=None):
+            return {
+                "id": place_id,
+                "displayName": {"text": f"Biz {place_id}"},
+                "primaryType": "cafe",
+                "types": ["cafe"],
+                "addressComponents": [],
+            }
+
+        with patch.object(maps_lookup.places_service, "fetch_place_details", side_effect=fake_details), \
+             patch.object(maps_lookup.time, "time", side_effect=lambda: fake_time[0]):
+            for i in range(maps_lookup.MAX_CACHE_ENTRIES + 5):
+                fake_time[0] += 1.0
+                res = maps_lookup.lookup_business_from_maps(user_id=500 + i, place_id=f"ChIJ_{i}")
+                self.assertTrue(res["found"])
+
+        self.assertEqual(len(maps_lookup._PLACE_CACHE), maps_lookup.MAX_CACHE_ENTRIES)
+        for evicted in range(5):
+            self.assertNotIn(f"ChIJ_{evicted}", maps_lookup._PLACE_CACHE)
+        self.assertIn(f"ChIJ_{maps_lookup.MAX_CACHE_ENTRIES + 4}", maps_lookup._PLACE_CACHE)
 
     def test_lookup_failure_returns_found_false(self):
         def failing_http(url, **kwargs):
