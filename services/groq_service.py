@@ -362,6 +362,19 @@ You MUST subtly optimize reviews for LOCAL SEO without triggering spam signals.
 - DO NOT force keywords, repeat them, or sound like an advertisement. Maintain human tone over SEO.
 """
 
+def _get_food_retry_regex(place_word: str):
+    """Return compiled regex of food words that trigger a non-food retry, or None when allowed."""
+    import re as _re
+    pw = (place_word or "").lower().strip()
+    if pw == "hotel":
+        return None
+    if pw == "spa":
+        words = ("dishes", "menu", "seating", "food", "taste")
+    else:
+        words = ("dishes", "menu", "seating", "ambience", "food", "taste")
+    return _re.compile(r"\b(" + "|".join(words) + r")\b", _re.IGNORECASE)
+
+
 def get_fallback_review(business_name: str, language: str, index: int, selected_items: list = None) -> str:
     name = business_name or 'this place'
     
@@ -770,10 +783,8 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
 
     max_retries = 3
     final_reviews = []
-    # Bug 2 & 7: word lists for non-food filter
-    _food_words_banned = ["dishes", "menu", "seating", "ambience", "food", "taste"]
-    import re as _re
-    _food_re = _re.compile(r'\b(' + '|'.join(_food_words_banned) + r')\b', _re.IGNORECASE)
+    # Bug 2 & 7: category-aware food-word retry filter for non-food categories
+    _food_re = _get_food_retry_regex(_place) if _is_nonfood_cat else None
     
     for attempt in range(max_retries):
         try:
@@ -861,7 +872,7 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                 print(f"[DEBUG] Attempt {attempt+1}: None of the items were mentioned in ANY review!")
                 is_valid = False
             # Bug 2: for non-food categories, retry if banned food words appear
-            food_hit_variants = [v for v in cleaned if _food_re.search(v)] if _is_nonfood_cat else []
+            food_hit_variants = [v for v in cleaned if _food_re.search(v)] if _food_re else []
             if food_hit_variants:
                 print(f"[DEBUG] Attempt {attempt+1}: {len(food_hit_variants)} non-food variant(s) contain food words, retrying...")
                 is_valid = False

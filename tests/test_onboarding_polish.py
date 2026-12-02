@@ -246,6 +246,76 @@ class TestOnboardingPolishBackend(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIn("Waiting time context: around 10 minutes", captured_food["user_prompt"])
 
+    async def test_food_retry_filter_category_aware_hotel_spa_and_salon(self):
+        # 1) Hotel allows breakfast / food / dining / taste words
+        hotel_reviews = (
+            '["Loved the breakfast spread and clean rooms at this hotel.", '
+            '"Morning breakfast ka taste aur dining service kaafi acchi thi.", '
+            '"Spacious rooms and attentive food service throughout our stay."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(hotel_reviews),
+        ) as mock_hotel, patch.object(groq_service, "_log_ai_event"):
+            res_hotel = await groq_service.generate_reviews(
+                business_name="Grand Stay",
+                category="hotel",
+                business_type="service",
+                overall_rating=5,
+                selected_items=[],
+                plan="basic",
+            )
+        mock_hotel.assert_called_once()
+        self.assertEqual(len(res_hotel), 3)
+        self.assertIn("breakfast", res_hotel[0].lower())
+
+        # 2) Salon mentioning "food" is rejected and retries
+        salon_bad = (
+            '["Great Haircut and food options nearby.", '
+            '"Haircut aur food dono theek the yahan.", '
+            '"Clean salon and nice food service during Haircut."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(salon_bad),
+        ) as mock_salon, patch.object(groq_service, "_log_ai_event"), patch.object(
+            groq_service, "get_fallback_review", side_effect=lambda *a, **k: "Fallback Haircut review"
+        ):
+            res_salon = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        self.assertEqual(mock_salon.call_count, 3)
+        self.assertTrue(all("food" not in r.lower() for r in res_salon))
+
+        # 3) Spa mentioning "ambience" passes without retry
+        spa_reviews = (
+            '["Calm ambience and relaxing massage therapy session at this spa.", '
+            '"Spa ka ambience aur therapy session kaafi soothing tha.", '
+            '"Peaceful ambience and skilled therapists made our spa visit refreshing."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(spa_reviews),
+        ) as mock_spa, patch.object(groq_service, "_log_ai_event"):
+            res_spa = await groq_service.generate_reviews(
+                business_name="Serene Spa",
+                category="spa",
+                business_type="service",
+                overall_rating=5,
+                selected_items=[],
+                plan="basic",
+            )
+        mock_spa.assert_called_once()
+        self.assertIn("ambience", res_spa[0].lower())
+
 
 if __name__ == "__main__":
     unittest.main()
