@@ -225,6 +225,58 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mock_c.call_count, 3)
         self.assertEqual(res_fb, ["Fallback neutral review"] * 3)
 
+    async def test_negative_review_scope_rule_in_1_and_2_star_absent_in_5_star(self):
+        for rating in (1, 2):
+            captured = {}
+
+            def fake_neg(**kwargs):
+                captured["user_prompt"] = kwargs["messages"][1]["content"]
+                return _mock_groq_response(
+                    '["Slow response and disorganised coordination during our Haircut visit.", '
+                    '"Poor communication and staff attitude issue during Haircut appointment.", '
+                    '"No follow-up from reception after our Haircut session."]'
+                )
+
+            with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_neg), \
+                 patch.object(groq_service, "_log_ai_event"):
+                await groq_service.generate_reviews(
+                    business_name="Style Studio",
+                    category="salon",
+                    business_type="service",
+                    overall_rating=rating,
+                    selected_items=["Haircut"],
+                    plan="basic",
+                )
+            p_low = captured["user_prompt"].lower()
+            self.assertIn("generic service level only", p_low, msg=f"rating={rating}")
+            self.assertIn("never include numbers or durations", p_low, msg=f"rating={rating}")
+            self.assertIn("material/instructors/safety/hygiene", p_low, msg=f"rating={rating}")
+            self.assertIn("legal or financial wrongdoing", p_low, msg=f"rating={rating}")
+
+        captured5 = {}
+
+        def fake_pos(**kwargs):
+            captured5["user_prompt"] = kwargs["messages"][1]["content"]
+            return _mock_groq_response(
+                '["Great Haircut and warm staff behaviour at this salon.", '
+                '"Haircut kaafi neat tha aur staff bhi helpful raha.", '
+                '"Clean setup and calm atmosphere during our Haircut visit."]'
+            )
+
+        with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_pos), \
+             patch.object(groq_service, "_log_ai_event"):
+            await groq_service.generate_reviews(
+                business_name="Style Studio",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        p5_low = captured5["user_prompt"].lower()
+        self.assertNotIn("generic service level only", p5_low)
+        self.assertNotIn("legal or financial wrongdoing", p5_low)
+
 
 if __name__ == "__main__":
     unittest.main()

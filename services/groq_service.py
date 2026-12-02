@@ -775,6 +775,14 @@ async def generate_reviews(
     else:
         rating_instruction = "Reviews are positive. Vary tone naturally."
 
+    if overall_rating <= 2:
+        rating_instruction += (
+            "\n- COMPLAINT SCOPE (CRITICAL): Complaints must be generic service level only "
+            "(slow response, staff attitude, disorganised, poor communication, no follow-up). "
+            "Never include numbers or durations, never make claims about quality of material/instructors/safety/hygiene, "
+            "and never allege legal or financial wrongdoing."
+        )
+
     category_detail_line = f"\n- Specific business type: {category_label.strip()}" if category_label and category_label.strip() else ""
     _minor_imperfection_line = ""
     if overall_rating <= 4:
