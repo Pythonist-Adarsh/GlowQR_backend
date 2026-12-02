@@ -440,6 +440,22 @@ def _check_and_increment_rate_limit(user_id: int) -> bool:
     return True
 
 
+def _normalize_website_url(raw_url: Any) -> str:
+    """Normalize website URL to scheme + host only (dropping path, query, fragment)."""
+    if not raw_url:
+        return ""
+    raw = str(raw_url).strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    if not parsed.scheme and not parsed.netloc:
+        parsed = urlparse(f"https://{raw}")
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        return ""
+    return f"{scheme}://{parsed.hostname.lower()}"
+
+
 def _format_lookup_payload(details: dict[str, Any], cached: bool = False) -> dict[str, Any]:
     place_id = details.get("id") or ""
     display_name = details.get("displayName")
@@ -461,7 +477,7 @@ def _format_lookup_payload(details: dict[str, Any], cached: bool = False) -> dic
         "google_review_url": f"https://search.google.com/local/writereview?placeid={place_id}" if place_id else "",
         "rating": details.get("rating"),
         "review_count": details.get("userRatingCount"),
-        "website": details.get("websiteUri") or "",
+        "website": _normalize_website_url(details.get("websiteUri")),
         "phone": details.get("nationalPhoneNumber") or "",
         "address": details.get("formattedAddress") or "",
         "city": city,

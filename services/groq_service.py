@@ -298,7 +298,7 @@ Each review MUST follow a DIFFERENT structure:
 🗣️ LANGUAGE SLOT ASSIGNMENT — HARD RULE (OVERRIDES EVERYTHING)
 When generating 5 reviews, the language of EACH SLOT is fixed as follows:
   Slot 1 → ENGLISH only
-  Slot 2 → HINGLISH only (Roman-script, e.g. "kaafi accha tha", "mast experience")
+  Slot 2 → HINGLISH only (Roman-script, e.g. "kaafi accha tha", "experience smooth raha")
   Slot 3 → ENGLISH only
   Slot 4 → HINGLISH only (Roman-script)
   Slot 5 → ENGLISH only
@@ -310,6 +310,8 @@ When generating 3 reviews:
 LANGUAGE PURITY — ZERO TOLERANCE:
 - An ENGLISH slot must contain ZERO Hindi/Urdu words. Not one. Not even "acha", "tha", "hai", "mast", "kaafi", "zaroor", "bahut", "dil", "ke". If even one non-English word appears in an English slot, that variant is INVALID.
 - A HINGLISH slot must be a consistent Roman-script Hindi-English mix throughout. Do not write the whole sentence in English with just one Hindi word tacked on — that is also INVALID.
+- Never use back-to-back repeated Hindi filler words like "thoda thoda", "kaafi kaafi", "bahut bahut", or "ekdum ekdum".
+- Keep the Hinglish tone grounded and natural for non-restaurant categories (clinics, coaching institutes, CA firms, salons, stores) — never use casual hangout slang like "maza aaya" or "mast".
 - BOTH styles must each be at least 20 words and at most 60 words.
 
 🔁 WORD REPETITION CONTROL
@@ -360,7 +362,24 @@ You MUST subtly optimize reviews for LOCAL SEO without triggering spam signals.
 - Area/locality: Use in 1-2 reviews.
 - Inject 1 soft keyword naturally per review based on category (e.g. "tasty dishes", "smooth process", "clean setup", "genuine property"). 
 - DO NOT force keywords, repeat them, or sound like an advertisement. Maintain human tone over SEO.
+
+📏 FACTUAL GROUNDING — USE ONLY SUPPLIED FACTS:
+- Use ONLY supplied facts (business name, category/label, city, selected services/items).
+- Never invent specifics such as mock tests, homework, fee structure, scholarships, rankings, results, discounts, staff names, prices, or years of experience.
 """
+
+def _get_food_retry_regex(place_word: str):
+    """Return compiled regex of food words that trigger a non-food retry, or None when allowed."""
+    import re as _re
+    pw = (place_word or "").lower().strip()
+    if pw == "hotel":
+        return None
+    if pw == "spa":
+        words = ("dishes", "menu", "seating", "food", "taste")
+    else:
+        words = ("dishes", "menu", "seating", "ambience", "food", "taste")
+    return _re.compile(r"\b(" + "|".join(words) + r")\b", _re.IGNORECASE)
+
 
 def get_fallback_review(business_name: str, language: str, index: int, selected_items: list = None) -> str:
     name = business_name or 'this place'
@@ -403,7 +422,11 @@ async def generate_reviews(
     business_type: str = None,
     **kwargs
 ):
-    selected_items = [item.strip().title() for item in selected_items] if selected_items else []
+    selected_items = [
+        s.title() if s.islower() else s
+        for s in (str(item).strip() for item in selected_items)
+        if s
+    ] if selected_items else []
     _bad_city = ("your city", "their city", "{", "}", "[", "<")
     business_location = (city or "").strip()
     if any(t in business_location.lower() for t in _bad_city):
@@ -450,7 +473,7 @@ async def generate_reviews(
     ]
     _minor_issues_nonfood = [
         "parking was a bit of a hassle",
-        "wait time was slightly more than expected",
+        "initial response took a little longer than expected",
         "it was quite busy when we visited",
         "took a little longer than usual to be attended to",
         "the queue was longer than expected",
@@ -611,7 +634,7 @@ async def generate_reviews(
 
     _r1_opener = random.choice(_openers)
     _r2_context = random.choice(_storyteller_contexts)
-    _r3_issue = random.choice(_minor_issues)
+    _r3_issue = random.choice(_minor_issues) if overall_rating <= 4 else None
 
     # Rating ke hisaab se seed pick karo
     if overall_rating <= 2:
@@ -660,6 +683,18 @@ async def generate_reviews(
         rating_instruction = "Reviews are positive. Vary tone naturally."
 
     category_detail_line = f"\n- Specific business type: {category_label.strip()}" if category_label and category_label.strip() else ""
+    _minor_imperfection_line = ""
+    if overall_rating <= 4:
+        _minor_imperfection_line = (
+            "\n- Waiting time context: around 10 minutes — mention naturally in 1 review as a minor imperfection"
+            if not _is_nonfood_cat
+            else f"\n- Minor imperfection context: {random.choice(_minor_issues_nonfood)} — mention naturally in 1 review"
+        )
+    _seed3_line = (
+        f'\n- Seed 3 (Use in one review): Mention this minor imperfection "{_r3_issue}"'
+        if overall_rating <= 4 and _r3_issue
+        else ""
+    )
 
     if plan == 'premium' or plan == 'trial':
         user_prompt = f"""
@@ -674,8 +709,7 @@ Business Details:
 - Value perception: {value_perception if value_perception else "not specified"} — if specified, mention naturally in exactly 1 review only
 
 
-{rating_instruction}
-- Waiting time context: around 10 minutes — mention naturally in 1 review as a minor imperfection if rating is 4 or below
+{rating_instruction}{_minor_imperfection_line}
 CATEGORY RULES — STRICTLY FOLLOW (NO EXCEPTIONS):
 ⚠️ OVERRIDE: place_word = "{place_word}" — use this exact word in all reviews, the word "restaurant" is completely forbidden in this entire response unless place_word is restaurant
 - This business is a "{effective_category}" — it is a {place_word}
@@ -688,8 +722,7 @@ Generate exactly 5 reviews following the STRUCTURE RANDOMIZATION rules.
 Use these UNIQUE SEEDS for this scan — mandatory, do not ignore:
 - Scan ID: {_timestamp}-{_rand_seed}
 - Seed 1 (Use in one review): Start with or reference "{_r1_opener}"
-- Seed 2 (Use in one review): Occasion context is "{_r2_context}"
-- Seed 3 (Use in one review): Mention this minor imperfection "{_r3_issue}"
+- Seed 2 (Use in one review): Occasion context is "{_r2_context}"{_seed3_line}
 
 CHECKLIST before outputting:
 - No banned words used (e.g., "highly recommend" max once total)
@@ -734,8 +767,7 @@ Generate exactly 3 reviews following the STRUCTURE RANDOMIZATION rules.
 Use these UNIQUE SEEDS for this scan — mandatory, do not ignore:
 - Scan ID: {_timestamp}-{_rand_seed}
 - Seed 1 (Use in one review): Start with or reference "{_r1_opener}"
-- Seed 2 (Use in one review): Occasion context is "{_r2_context}"
-- Seed 3 (Use in one review): Mention this minor imperfection "{_r3_issue}"
+- Seed 2 (Use in one review): Occasion context is "{_r2_context}"{_seed3_line}
 
 CHECKLIST before outputting:
 - No banned words used (e.g., "highly recommend" max once total)
@@ -761,10 +793,8 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
 
     max_retries = 3
     final_reviews = []
-    # Bug 2 & 7: word lists for non-food filter
-    _food_words_banned = ["dishes", "menu", "seating", "ambience", "food", "taste"]
-    import re as _re
-    _food_re = _re.compile(r'\b(' + '|'.join(_food_words_banned) + r')\b', _re.IGNORECASE)
+    # Bug 2 & 7: category-aware food-word retry filter for non-food categories
+    _food_re = _get_food_retry_regex(_place) if _is_nonfood_cat else None
     
     for attempt in range(max_retries):
         try:
@@ -852,7 +882,7 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                 print(f"[DEBUG] Attempt {attempt+1}: None of the items were mentioned in ANY review!")
                 is_valid = False
             # Bug 2: for non-food categories, retry if banned food words appear
-            food_hit_variants = [v for v in cleaned if _food_re.search(v)] if _is_nonfood_cat else []
+            food_hit_variants = [v for v in cleaned if _food_re.search(v)] if _food_re else []
             if food_hit_variants:
                 print(f"[DEBUG] Attempt {attempt+1}: {len(food_hit_variants)} non-food variant(s) contain food words, retrying...")
                 is_valid = False
