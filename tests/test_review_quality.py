@@ -168,6 +168,63 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         mock_ho.assert_called_once()
         self.assertEqual(len(res_ho), 3)
 
+    async def test_gender_neutral_hinglish_rule_and_validator(self):
+        sys_low = groq_service.SYSTEM_PROMPT.lower()
+        self.assertIn("gender-neutral", sys_low)
+        self.assertIn("karungi", sys_low)
+        self.assertIn("karunga", sys_low)
+        self.assertIn("dobara nahi aana hoga", sys_low)
+
+        bad_gendered = (
+            '["Helpful staff and clear guidance for NEET prep.", '
+            '"Agli baar bhi yahan zaroor aaungi NEET batch ke liye.", '
+            '"Consistent classes and good atmosphere for NEET."]'
+        )
+        neutral_ok = (
+            '["Helpful staff and clear guidance for NEET prep.", '
+            '"NEET preparation ke liye dubara yahan aana pasand hoga.", '
+            '"Consistent classes and good atmosphere for NEET."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[_mock_groq_response(bad_gendered), _mock_groq_response(neutral_ok)],
+        ) as mock_g, patch.object(groq_service, "_log_ai_event"):
+            res = await groq_service.generate_reviews(
+                business_name="Vernika Academy",
+                category="education",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["NEET"],
+                plan="basic",
+            )
+        self.assertEqual(mock_g.call_count, 2)
+        self.assertNotIn("aaungi", " ".join(res).lower())
+
+        # Exhausting all 3 retries with "chahunga" returns fallback
+        bad_chahunga = (
+            '["Staff response slow raha during NEET enquiry.", '
+            '"Poor communication ki wajah se dobara nahi lena chahunga.", '
+            '"Disorganised scheduling for NEET students."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(bad_chahunga),
+        ) as mock_c, patch.object(groq_service, "_log_ai_event"), patch.object(
+            groq_service, "get_fallback_review", side_effect=lambda *a, **k: "Fallback neutral review"
+        ):
+            res_fb = await groq_service.generate_reviews(
+                business_name="Vernika Academy",
+                category="education",
+                business_type="service",
+                overall_rating=2,
+                selected_items=["NEET"],
+                plan="basic",
+            )
+        self.assertEqual(mock_c.call_count, 3)
+        self.assertEqual(res_fb, ["Fallback neutral review"] * 3)
+
 
 if __name__ == "__main__":
     unittest.main()

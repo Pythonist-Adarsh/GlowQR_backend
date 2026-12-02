@@ -312,6 +312,7 @@ LANGUAGE PURITY — ZERO TOLERANCE:
 - A HINGLISH slot must be a consistent Roman-script Hindi-English mix throughout. Do not write the whole sentence in English with just one Hindi word tacked on — that is also INVALID.
 - Never use back-to-back repeated Hindi filler words like "thoda thoda", "kaafi kaafi", "bahut bahut", or "ekdum ekdum".
 - Keep the Hinglish tone grounded and natural for non-restaurant categories (clinics, coaching institutes, CA firms, salons, stores) — never use casual hangout slang like "maza aaya" or "mast".
+- Keep Hinglish strictly gender-neutral: never use first-person gendered verb endings such as karungi/karunga, aaungi/aaunga, or chahungi/chahunga ("isliye nahi lena chahunga" is NOT allowed); use neutral phrasing like "dobara nahi aana chahenge" or prefer "dobara nahi aana hoga".
 - BOTH styles must each be at least 20 words and at most 60 words.
 
 🔁 WORD REPETITION CONTROL
@@ -379,6 +380,10 @@ def _get_food_retry_regex(place_word: str):
     else:
         words = ("dishes", "menu", "seating", "ambience", "food", "taste")
     return _re.compile(r"\b(" + "|".join(words) + r")\b", _re.IGNORECASE)
+
+
+import re as _re_mod
+_GENDERED_HINGLISH_RE = _re_mod.compile(r"\b[a-z]+(?:ungi|unga)\b", _re_mod.IGNORECASE)
 
 
 INVENTED_SPECIFICS_CONFIG = {
@@ -986,6 +991,10 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
             if invented_hit_variants:
                 print(f"[DEBUG] Attempt {attempt+1}: {len(invented_hit_variants)} variant(s) contain invented specifics, retrying...")
                 is_valid = False
+            gendered_hit_variants = [v for v in cleaned if _GENDERED_HINGLISH_RE.search(v)]
+            if gendered_hit_variants:
+                print(f"[DEBUG] Attempt {attempt+1}: {len(gendered_hit_variants)} variant(s) contain gendered Hinglish endings, retrying...")
+                is_valid = False
             if is_valid and len(cleaned) >= variant_count:
                 unique_reviews = set(cleaned)
                 if len(unique_reviews) < len(cleaned):
@@ -1001,8 +1010,14 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                 continue
                 
             if not is_valid and attempt == max_retries - 1:
-                if (_is_nonfood_cat and food_hit_variants) or invented_hit_variants:
-                    reason = "nonfood_invented_specifics_exhausted" if invented_hit_variants else "nonfood_banned_words_exhausted"
+                if (_is_nonfood_cat and food_hit_variants) or invented_hit_variants or gendered_hit_variants:
+                    reason = (
+                        "gendered_hinglish_exhausted"
+                        if gendered_hit_variants
+                        else "nonfood_invented_specifics_exhausted"
+                        if invented_hit_variants
+                        else "nonfood_banned_words_exhausted"
+                    )
                     print(f"[CRITICAL WARNING] All {max_retries} attempts matched validator ({reason}); using get_fallback_review().")
                     _log_ai_event(business_name, category, "fallback", reason)
                     final_reviews = [get_fallback_review(business_name, 'hinglish' if i >= 3 else 'english', i, selected_items) for i in range(variant_count)]
