@@ -630,7 +630,7 @@ async def generate_reviews(
 
     _r1_opener = random.choice(_openers)
     _r2_context = random.choice(_storyteller_contexts)
-    _r3_issue = random.choice(_minor_issues)
+    _r3_issue = random.choice(_minor_issues) if overall_rating <= 4 else None
 
     # Rating ke hisaab se seed pick karo
     if overall_rating <= 2:
@@ -679,10 +679,17 @@ async def generate_reviews(
         rating_instruction = "Reviews are positive. Vary tone naturally."
 
     category_detail_line = f"\n- Specific business type: {category_label.strip()}" if category_label and category_label.strip() else ""
-    _minor_imperfection_line = (
-        "- Waiting time context: around 10 minutes — mention naturally in 1 review as a minor imperfection if rating is 4 or below"
-        if not _is_nonfood_cat
-        else f"- Minor imperfection context (only if rating is 4 or below): {random.choice(_minor_issues_nonfood)} — mention naturally in 1 review"
+    _minor_imperfection_line = ""
+    if overall_rating <= 4:
+        _minor_imperfection_line = (
+            "\n- Waiting time context: around 10 minutes — mention naturally in 1 review as a minor imperfection"
+            if not _is_nonfood_cat
+            else f"\n- Minor imperfection context: {random.choice(_minor_issues_nonfood)} — mention naturally in 1 review"
+        )
+    _seed3_line = (
+        f'\n- Seed 3 (Use in one review): Mention this minor imperfection "{_r3_issue}"'
+        if overall_rating <= 4 and _r3_issue
+        else ""
     )
 
     if plan == 'premium' or plan == 'trial':
@@ -698,8 +705,7 @@ Business Details:
 - Value perception: {value_perception if value_perception else "not specified"} — if specified, mention naturally in exactly 1 review only
 
 
-{rating_instruction}
-{_minor_imperfection_line}
+{rating_instruction}{_minor_imperfection_line}
 CATEGORY RULES — STRICTLY FOLLOW (NO EXCEPTIONS):
 ⚠️ OVERRIDE: place_word = "{place_word}" — use this exact word in all reviews, the word "restaurant" is completely forbidden in this entire response unless place_word is restaurant
 - This business is a "{effective_category}" — it is a {place_word}
@@ -712,8 +718,7 @@ Generate exactly 5 reviews following the STRUCTURE RANDOMIZATION rules.
 Use these UNIQUE SEEDS for this scan — mandatory, do not ignore:
 - Scan ID: {_timestamp}-{_rand_seed}
 - Seed 1 (Use in one review): Start with or reference "{_r1_opener}"
-- Seed 2 (Use in one review): Occasion context is "{_r2_context}"
-- Seed 3 (Use in one review): Mention this minor imperfection "{_r3_issue}"
+- Seed 2 (Use in one review): Occasion context is "{_r2_context}"{_seed3_line}
 
 CHECKLIST before outputting:
 - No banned words used (e.g., "highly recommend" max once total)
@@ -758,8 +763,7 @@ Generate exactly 3 reviews following the STRUCTURE RANDOMIZATION rules.
 Use these UNIQUE SEEDS for this scan — mandatory, do not ignore:
 - Scan ID: {_timestamp}-{_rand_seed}
 - Seed 1 (Use in one review): Start with or reference "{_r1_opener}"
-- Seed 2 (Use in one review): Occasion context is "{_r2_context}"
-- Seed 3 (Use in one review): Mention this minor imperfection "{_r3_issue}"
+- Seed 2 (Use in one review): Occasion context is "{_r2_context}"{_seed3_line}
 
 CHECKLIST before outputting:
 - No banned words used (e.g., "highly recommend" max once total)

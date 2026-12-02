@@ -323,6 +323,99 @@ class TestOnboardingPolishBackend(unittest.IsolatedAsyncioTestCase):
         self.assertIn("non-restaurant", sys_lower)
         self.assertIn("maza aaya", sys_lower)
 
+    async def test_five_star_prompt_has_no_imperfection_or_negative_while_four_star_does(self):
+        # 5-star coaching institute (both premium and basic) must have zero imperfection/negative/queue/wait/slightly
+        for plan in ("premium", "basic"):
+            for i in range(6):
+                captured = {}
+
+                def fake_create(**kwargs):
+                    captured["user_prompt"] = kwargs["messages"][1]["content"]
+                    return _mock_groq_response(
+                        '["Clear teaching for NEET batch with helpful faculty.", '
+                        '"NEET syllabus kaafi structured way mein cover hua hai.", '
+                        '"Supportive teachers and regular guidance for NEET prep.", '
+                        '"Concepts clearly explain kiye jate hain NEET classes mein.", '
+                        '"Great learning atmosphere for NEET preparation in city."]'
+                    )
+
+                with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_create), \
+                     patch.object(groq_service, "_log_ai_event"):
+                    await groq_service.generate_reviews(
+                        business_name="Vernika Academy",
+                        category="education",
+                        business_type="service",
+                        overall_rating=5,
+                        selected_items=["NEET"],
+                        plan=plan,
+                        session_id=f"five-{plan}-{i}",
+                    )
+                p_low = captured["user_prompt"].lower()
+                self.assertNotIn("imperfection", p_low)
+                self.assertNotIn("seed 3", p_low)
+                self.assertNotIn("queue", p_low)
+                self.assertNotIn("wait", p_low)
+                self.assertNotIn("slightly more", p_low)
+                self.assertNotIn("slightly long", p_low)
+                self.assertNotIn("longer than", p_low)
+                self.assertNotIn("hassle", p_low)
+                self.assertNotIn("disappointed", p_low)
+
+        # 5-star restaurant also has no imperfection/waiting-time line
+        captured_food5 = {}
+
+        def fake_food5(**kwargs):
+            captured_food5["user_prompt"] = kwargs["messages"][1]["content"]
+            return _mock_groq_response(
+                '["Fresh Paneer Tikka and warm hospitality at this restaurant.", '
+                '"Paneer Tikka kaafi tasty tha aur service bhi smooth thi.", '
+                '"Clean seating, prompt service, and delicious Paneer Tikka.", '
+                '"Paneer Tikka pasand aaya, family visit kaafi enjoyable raha.", '
+                '"Great restaurant for Paneer Tikka with polite and attentive staff."]'
+            )
+
+        with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_food5), \
+             patch.object(groq_service, "_log_ai_event"):
+            await groq_service.generate_reviews(
+                business_name="Spice Garden",
+                category="restaurant",
+                business_type="food",
+                overall_rating=5,
+                selected_items=["Paneer Tikka"],
+                plan="premium",
+            )
+        p_food5 = captured_food5["user_prompt"].lower()
+        self.assertNotIn("imperfection", p_food5)
+        self.assertNotIn("seed 3", p_food5)
+        self.assertNotIn("waiting time context", p_food5)
+
+        # 4-star prompt includes minor imperfection instruction and Seed 3
+        captured_4 = {}
+
+        def fake_four(**kwargs):
+            captured_4["user_prompt"] = kwargs["messages"][1]["content"]
+            return _mock_groq_response(
+                '["Fresh Paneer Tikka and warm hospitality at this restaurant.", '
+                '"Paneer Tikka kaafi tasty tha aur service bhi smooth thi.", '
+                '"Clean seating, prompt service, and delicious Paneer Tikka.", '
+                '"Paneer Tikka pasand aaya, slightly busy evening par sahi tha.", '
+                '"Great restaurant for Paneer Tikka with polite and attentive staff."]'
+            )
+
+        with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_four), \
+             patch.object(groq_service, "_log_ai_event"):
+            await groq_service.generate_reviews(
+                business_name="Spice Garden",
+                category="restaurant",
+                business_type="food",
+                overall_rating=4,
+                selected_items=["Paneer Tikka"],
+                plan="premium",
+            )
+        p_four = captured_4["user_prompt"].lower()
+        self.assertIn("minor imperfection", p_four)
+        self.assertIn("seed 3", p_four)
+
 
 if __name__ == "__main__":
     unittest.main()
