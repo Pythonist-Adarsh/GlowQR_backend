@@ -381,6 +381,94 @@ def _get_food_retry_regex(place_word: str):
     return _re.compile(r"\b(" + "|".join(words) + r")\b", _re.IGNORECASE)
 
 
+INVENTED_SPECIFICS_CONFIG = {
+    "service_other": (
+        r"mock tests?",
+        r"labs?",
+        r"homework",
+        r"scholarships?",
+        r"rank(?:ing)?s?",
+        r"toppers?",
+        r"placements?",
+        r"refund",
+        r"discounts?",
+        r"certificates?",
+        r"fee structure",
+        r"fees?",
+        r"results online",
+        r"(?:study|course) material",
+        r"(?:\d+\s*(?:minutes?|hours?|days?|weeks?)|an\s+hour)",
+    ),
+    "jewellery_retail": (
+        r"diamond-studded",
+        r"gold",
+        r"diamond",
+        r"silver",
+        r"platinum",
+        r"pearl",
+        r"hallmarked?",
+        r"certified",
+        r"genuine",
+        r"22k",
+        r"18k",
+        r"carat",
+        r"kundan",
+        r"polki",
+        r"metallic",
+        r"trim",
+        r"lightweight",
+        r"handcrafted",
+    ),
+    "nonfood_all": (
+        r"mazedar",
+        r"maza",
+        r"mast",
+    ),
+}
+
+
+def _find_invented_specific_hits(
+    variants: list[str],
+    effective_category: str,
+    place_word: str,
+    is_nonfood_cat: bool,
+    business_name: str,
+    category_label: str,
+    selected_items: list[str],
+) -> list[str]:
+    """Return variants mentioning banned invented specifics unless supplied in name/label/items."""
+    if not is_nonfood_cat:
+        return []
+    import re as _re
+    cat_low = (effective_category or "").lower()
+    pw = (place_word or "").lower().strip()
+    is_jewellery_retail = (
+        any(tok in cat_low for tok in ("jewel", "retail", "fashion", "mart", "grocery", "boutique", "handbag"))
+        or pw in ("store", "mart")
+    )
+    patterns = list(INVENTED_SPECIFICS_CONFIG["nonfood_all"])
+    if is_jewellery_retail:
+        patterns.extend(INVENTED_SPECIFICS_CONFIG["jewellery_retail"])
+    else:
+        patterns.extend(INVENTED_SPECIFICS_CONFIG["service_other"])
+
+    spec_re = _re.compile(r"\b(?:" + "|".join(patterns) + r")\b", _re.IGNORECASE)
+    allowed_blob = " ".join(
+        [business_name or "", category_label or "", *(selected_items or [])]
+    ).lower()
+
+    hits = []
+    for variant in variants:
+        for match in spec_re.finditer(variant):
+            matched_word = match.group(0).lower().strip()
+            singular_word = matched_word[:-1] if matched_word.endswith("s") and len(matched_word) > 3 else matched_word
+            if matched_word in allowed_blob or singular_word in allowed_blob:
+                continue
+            hits.append(variant)
+            break
+    return hits
+
+
 def get_fallback_review(business_name: str, language: str, index: int, selected_items: list = None) -> str:
     name = business_name or 'this place'
     
@@ -886,6 +974,18 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
             if food_hit_variants:
                 print(f"[DEBUG] Attempt {attempt+1}: {len(food_hit_variants)} non-food variant(s) contain food words, retrying...")
                 is_valid = False
+            invented_hit_variants = _find_invented_specific_hits(
+                cleaned,
+                effective_category=effective_category,
+                place_word=_place,
+                is_nonfood_cat=_is_nonfood_cat,
+                business_name=business_name,
+                category_label=category_label,
+                selected_items=items_list,
+            )
+            if invented_hit_variants:
+                print(f"[DEBUG] Attempt {attempt+1}: {len(invented_hit_variants)} variant(s) contain invented specifics, retrying...")
+                is_valid = False
             if is_valid and len(cleaned) >= variant_count:
                 unique_reviews = set(cleaned)
                 if len(unique_reviews) < len(cleaned):
@@ -901,9 +1001,10 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                 continue
                 
             if not is_valid and attempt == max_retries - 1:
-                if _is_nonfood_cat and food_hit_variants:
-                    print(f"[CRITICAL WARNING] All {max_retries} attempts matched non-food food-word filter; using get_fallback_review().")
-                    _log_ai_event(business_name, category, "fallback", "nonfood_banned_words_exhausted")
+                if (_is_nonfood_cat and food_hit_variants) or invented_hit_variants:
+                    reason = "nonfood_invented_specifics_exhausted" if invented_hit_variants else "nonfood_banned_words_exhausted"
+                    print(f"[CRITICAL WARNING] All {max_retries} attempts matched validator ({reason}); using get_fallback_review().")
+                    _log_ai_event(business_name, category, "fallback", reason)
                     final_reviews = [get_fallback_review(business_name, 'hinglish' if i >= 3 else 'english', i, selected_items) for i in range(variant_count)]
                     break
                 print(f"[CRITICAL WARNING] Review generation failed to include all items or avoid duplicates after {max_retries} attempts.")

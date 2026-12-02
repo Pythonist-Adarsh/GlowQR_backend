@@ -1,0 +1,173 @@
+import os
+import socket
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
+os.environ.setdefault("GROQ_API_KEY", "test-mock-key")
+BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+from services import groq_service, maps_lookup, places_service  # noqa: E402
+
+
+def _mock_groq_response(payload_text: str):
+    choice = SimpleNamespace(
+        message=SimpleNamespace(content=payload_text),
+        finish_reason="stop",
+    )
+    return SimpleNamespace(choices=[choice], usage=None)
+
+
+class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        maps_lookup.reset_lookup_state()
+
+    async def test_invented_specifics_coaching_mock_tests_labs_and_time_retried(self):
+        # 1) Coaching review with "mock tests" or "practical labs" retries, clean review on retry 2 passes
+        bad_mock_tests = (
+            '["Great NEET coaching with regular mock tests and clear concepts.", '
+            '"NEET preparation kaafi helpful rahi with supportive faculty.", '
+            '"Structured teaching and regular doubt clearing for NEET students."]'
+        )
+        bad_labs = (
+            '["Good NEET classes and practical labs for extra practice.", '
+            '"NEET preparation kaafi helpful rahi with supportive faculty.", '
+            '"Structured teaching and regular doubt clearing for NEET students."]'
+        )
+        clean_coaching = (
+            '["Clear concepts and supportive teachers for our NEET batch.", '
+            '"NEET ka syllabus kaafi ache se cover hua aur faculty helpful hai.", '
+            '"Structured teaching and regular doubt clearing for NEET students."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[_mock_groq_response(bad_mock_tests), _mock_groq_response(clean_coaching)],
+        ) as mock_create, patch.object(groq_service, "_log_ai_event"):
+            res = await groq_service.generate_reviews(
+                business_name="Vernika Academy",
+                category="education",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["NEET"],
+                plan="basic",
+            )
+        self.assertEqual(mock_create.call_count, 2)
+        self.assertEqual(len(res), 3)
+        self.assertNotIn("mock tests", " ".join(res).lower())
+
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[_mock_groq_response(bad_labs), _mock_groq_response(clean_coaching)],
+        ) as mock_labs, patch.object(groq_service, "_log_ai_event"):
+            res_labs = await groq_service.generate_reviews(
+                business_name="Vernika Academy",
+                category="education",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["NEET"],
+                plan="basic",
+            )
+        self.assertEqual(mock_labs.call_count, 2)
+        self.assertNotIn("labs", " ".join(res_labs).lower())
+
+    async def test_invented_specifics_jewellery_gold_chain_and_selected_item_override(self):
+        bad_gold = (
+            '["Loved the Bridal Set and shiny gold chain designs here.", '
+            '"Bridal Set ka design aur staff behaviour kaafi accha tha.", '
+            '"Polite staff helped us pick a lovely Bridal Set today."]'
+        )
+        # Rejected when selected_items does not include gold
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(bad_gold),
+        ) as mock_bad, patch.object(groq_service, "_log_ai_event"), patch.object(
+            groq_service, "get_fallback_review", side_effect=lambda *a, **k: "Fallback jewellery review"
+        ):
+            res_fallback = await groq_service.generate_reviews(
+                business_name="Shine Store",
+                category="jewellery",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Bridal Set"],
+                plan="basic",
+            )
+        self.assertEqual(mock_bad.call_count, 3)
+        self.assertEqual(res_fallback, ["Fallback jewellery review"] * 3)
+
+        # Allowed on first attempt when selected_items is "Gold Chain"
+        allowed_gold = (
+            '["Loved the Gold Chain collection and helpful staff at this store.", '
+            '"Gold Chain ka finish aur design pasand aaya.", '
+            '"Polite staff guided us well while picking a Gold Chain."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(allowed_gold),
+        ) as mock_ok, patch.object(groq_service, "_log_ai_event"):
+            res_ok = await groq_service.generate_reviews(
+                business_name="Shine Store",
+                category="jewellery",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Gold Chain"],
+                plan="basic",
+            )
+        mock_ok.assert_called_once()
+        self.assertIn("Gold Chain", res_ok[0])
+
+    async def test_invented_specifics_nonfood_mazedar_rejected_and_house_of_aadayein_passes(self):
+        bad_mazedar = (
+            '["Helpful teachers and clear explanation for NEET classes.", '
+            '"NEET preparation kaafi mazedar aur smooth rahi yahan.", '
+            '"Good faculty support and consistent NEET classes."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(bad_mazedar),
+        ) as mock_mazedar, patch.object(groq_service, "_log_ai_event"), patch.object(
+            groq_service, "get_fallback_review", side_effect=lambda *a, **k: "Fallback NEET review"
+        ):
+            res = await groq_service.generate_reviews(
+                business_name="Vernika Academy",
+                category="education",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["NEET"],
+                plan="basic",
+            )
+        self.assertEqual(mock_mazedar.call_count, 3)
+        self.assertEqual(res, ["Fallback NEET review"] * 3)
+
+        # House of Aadayein exact variants pass on first try
+        aadayein_reviews = (
+            '["Stopped by after work, I was pleasantly surprised by the friendly staff who guided me through a wide range of Hand Bags.", '
+            '"After seeing their designs online, maine ek stylish Hand Bag kharidi, jo perfectly matches my daily outfits.", '
+            '"Warm staff and thoughtful collection of Hand Bags for everyday styling."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(aadayein_reviews),
+        ) as mock_ho, patch.object(groq_service, "_log_ai_event"):
+            res_ho = await groq_service.generate_reviews(
+                business_name="House of Aadayein",
+                category="Jewellery & Fashion Accessories",
+                overall_rating=5,
+                selected_items=["Hand Bags"],
+                plan="basic",
+            )
+        mock_ho.assert_called_once()
+        self.assertEqual(len(res_ho), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
