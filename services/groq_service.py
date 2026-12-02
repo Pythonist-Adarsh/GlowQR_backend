@@ -362,6 +362,10 @@ You MUST subtly optimize reviews for LOCAL SEO without triggering spam signals.
 - Area/locality: Use in 1-2 reviews.
 - Inject 1 soft keyword naturally per review based on category (e.g. "tasty dishes", "smooth process", "clean setup", "genuine property"). 
 - DO NOT force keywords, repeat them, or sound like an advertisement. Maintain human tone over SEO.
+
+📏 FACTUAL GROUNDING — USE ONLY SUPPLIED FACTS:
+- Use ONLY supplied facts (business name, category/label, city, selected services/items).
+- Never invent specifics such as mock tests, homework, fee structure, scholarships, rankings, results, discounts, staff names, prices, or years of experience.
 """
 
 def _get_food_retry_regex(place_word: str):

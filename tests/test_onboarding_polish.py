@@ -416,6 +416,52 @@ class TestOnboardingPolishBackend(unittest.IsolatedAsyncioTestCase):
         self.assertIn("minor imperfection", p_four)
         self.assertIn("seed 3", p_four)
 
+    async def test_factual_grounding_rule_and_house_of_aadayein_unchanged(self):
+        captured = {}
+
+        def fake_create(**kwargs):
+            captured["system_prompt"] = kwargs["messages"][0]["content"]
+            captured["user_prompt"] = kwargs["messages"][1]["content"]
+            return _mock_groq_response(
+                '["Loved the Bridal Set designs and polite staff at this store.", '
+                '"Bridal Set ka collection aur craftsmanship kaafi acchi thi.", '
+                '"Clean store and helpful guidance when selecting our Bridal Set."]'
+            )
+
+        with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_create), \
+             patch.object(groq_service, "_log_ai_event"):
+            result = await groq_service.generate_reviews(
+                business_name="House of Aadayein",
+                category="Jewellery & Fashion Accessories",
+                overall_rating=5,
+                selected_items=["Bridal Set"],
+                plan="basic",
+                city="Lucknow",
+                return_debug=True,
+            )
+
+        sys_low = captured["system_prompt"].lower()
+        self.assertIn("use only supplied facts", sys_low)
+        for forbidden_item in (
+            "mock tests",
+            "homework",
+            "fee structure",
+            "scholarships",
+            "rankings",
+            "results",
+            "discounts",
+            "staff names",
+            "prices",
+            "years of experience",
+        ):
+            self.assertIn(forbidden_item, sys_low)
+
+        # House of Aadayein prompt path unchanged: place_word='store', jewellery avoid_words preserved
+        self.assertEqual(result["place_word"], "store")
+        self.assertIn('place_word = "store"', captured["user_prompt"])
+        self.assertIn("Bridal Set", captured["user_prompt"])
+        self.assertIn("jewellery collection", groq_service.CATEGORY_LANGUAGE_MAP["bridal & festive jewellery"]["experience_words"])
+
 
 if __name__ == "__main__":
     unittest.main()
