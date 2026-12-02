@@ -277,6 +277,75 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("generic service level only", p5_low)
         self.assertNotIn("legal or financial wrongdoing", p5_low)
 
+    def test_maps_lookup_primary_type_display_name_and_keyword_fallback(self):
+        self.assertIn("primaryTypeDisplayName", maps_lookup.LOOKUP_PLACE_FIELDS)
+
+        def _public_dns(host, port, type=None):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("142.250.190.14", 443))]
+
+        # 1) "Coaching center" in primaryTypeDisplayName when primaryType yields 'other' -> education
+        coaching_details = {
+            "id": "ChIJCoach1",
+            "displayName": {"text": "Vernika Study Point"},
+            "primaryType": "educational_institution",
+            "primaryTypeDisplayName": {"text": "Coaching center", "languageCode": "en"},
+            "types": ["point_of_interest"],
+            "addressComponents": [],
+        }
+        with patch.object(places_service, "fetch_place_details", return_value=coaching_details):
+            res = maps_lookup.lookup_business_from_maps(
+                user_id=701,
+                place_id="ChIJCoach1",
+                dns_resolver=_public_dns,
+            )
+        self.assertTrue(res["found"])
+        self.assertEqual(res["category"], "education")
+        self.assertEqual(res["suggested_business_type"], "service")
+
+        # 2) displayName fallbacks across service categories (and dental before clinic)
+        cases = [
+            ("Smile Dental Studio", "dental clinic"),
+            ("City Care Hospital", "doctor clinic"),
+            ("Glamour Parlour", "salon"),
+            ("Iron Yoga Studio", "gym"),
+            ("Grand Palace Resort", "hotel"),
+            ("Kundan Jewels", "jewellery"),
+            ("Sharma Chartered Accountants", "tax / ca firm"),
+            ("Prime Realty Advisory", "real_estate"),
+            ("Fresh Kirana Mart", "grocery/general retail"),
+        ]
+        for idx, (biz_name, expected_cat) in enumerate(cases):
+            details = {
+                "id": f"ChIJKw{idx}",
+                "displayName": {"text": biz_name},
+                "primaryType": "establishment",
+                "types": ["establishment"],
+                "addressComponents": [],
+            }
+            with patch.object(places_service, "fetch_place_details", return_value=details):
+                r = maps_lookup.lookup_business_from_maps(
+                    user_id=702 + idx,
+                    place_id=f"ChIJKw{idx}",
+                    dns_resolver=_public_dns,
+                )
+            self.assertEqual(r["category"], expected_cat, msg=biz_name)
+
+        # 3) Existing direct Places type match is NOT overridden by keywords
+        direct_cafe = {
+            "id": "ChIJCafeDirect",
+            "displayName": {"text": "Academy Coffee Roasters"},
+            "primaryType": "cafe",
+            "types": ["cafe"],
+            "addressComponents": [],
+        }
+        with patch.object(places_service, "fetch_place_details", return_value=direct_cafe):
+            r_cafe = maps_lookup.lookup_business_from_maps(
+                user_id=750,
+                place_id="ChIJCafeDirect",
+                dns_resolver=_public_dns,
+            )
+        self.assertEqual(r_cafe["category"], "cafe")
+
 
 if __name__ == "__main__":
     unittest.main()
