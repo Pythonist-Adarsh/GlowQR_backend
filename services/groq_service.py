@@ -298,7 +298,7 @@ Each review MUST follow a DIFFERENT structure:
 🗣️ LANGUAGE SLOT ASSIGNMENT — HARD RULE (OVERRIDES EVERYTHING)
 When generating 5 reviews, the language of EACH SLOT is fixed as follows:
   Slot 1 → ENGLISH only
-  Slot 2 → HINGLISH only (Roman-script, e.g. "kaafi accha tha", "mast experience")
+  Slot 2 → HINGLISH only (Roman-script, e.g. "kaafi accha tha", "experience smooth raha")
   Slot 3 → ENGLISH only
   Slot 4 → HINGLISH only (Roman-script)
   Slot 5 → ENGLISH only
@@ -310,6 +310,8 @@ When generating 3 reviews:
 LANGUAGE PURITY — ZERO TOLERANCE:
 - An ENGLISH slot must contain ZERO Hindi/Urdu words. Not one. Not even "acha", "tha", "hai", "mast", "kaafi", "zaroor", "bahut", "dil", "ke". If even one non-English word appears in an English slot, that variant is INVALID.
 - A HINGLISH slot must be a consistent Roman-script Hindi-English mix throughout. Do not write the whole sentence in English with just one Hindi word tacked on — that is also INVALID.
+- Never use back-to-back repeated Hindi filler words like "thoda thoda", "kaafi kaafi", "bahut bahut", or "ekdum ekdum".
+- Keep the Hinglish tone grounded and natural for non-restaurant categories (clinics, coaching institutes, CA firms, salons, stores) — never use casual hangout slang like "maza aaya" or "mast".
 - BOTH styles must each be at least 20 words and at most 60 words.
 
 🔁 WORD REPETITION CONTROL

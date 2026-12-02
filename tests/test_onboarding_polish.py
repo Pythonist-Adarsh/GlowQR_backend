@@ -316,6 +316,13 @@ class TestOnboardingPolishBackend(unittest.IsolatedAsyncioTestCase):
         mock_spa.assert_called_once()
         self.assertIn("ambience", res_spa[0].lower())
 
+    def test_system_prompt_contains_hinglish_repetition_and_tone_rules(self):
+        sys_lower = groq_service.SYSTEM_PROMPT.lower()
+        self.assertIn("thoda thoda", sys_lower)
+        self.assertIn("back-to-back repeated", sys_lower)
+        self.assertIn("non-restaurant", sys_lower)
+        self.assertIn("maza aaya", sys_lower)
+
 
 if __name__ == "__main__":
     unittest.main()
