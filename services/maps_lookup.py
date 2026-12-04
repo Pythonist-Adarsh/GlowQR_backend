@@ -29,6 +29,7 @@ LOOKUP_PLACE_FIELDS = [
     "nationalPhoneNumber",
     "addressComponents",
     "primaryType",
+    "primaryTypeDisplayName",
 ]
 
 _BLOCKED_IP_NETWORKS = (
@@ -388,13 +389,45 @@ def extract_city_and_area(address_components: Optional[list]) -> tuple[str, str]
     return city or fallback_city, area
 
 
+_KEYWORD_CATEGORY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bdental\b", re.IGNORECASE), "dental clinic"),
+    (re.compile(r"\b(?:coaching|tuition|academy|institute|class(?:es)?|school|college|tutor)\b", re.IGNORECASE), "education"),
+    (re.compile(r"\b(?:salon|parlour|parlor|beauty|barber)\b", re.IGNORECASE), "salon"),
+    (re.compile(r"\b(?:clinic|hospital|doctor)\b", re.IGNORECASE), "doctor clinic"),
+    (re.compile(r"\b(?:gym|fitness|yoga)\b", re.IGNORECASE), "gym"),
+    (re.compile(r"\b(?:hotel|lodge|resort)\b", re.IGNORECASE), "hotel"),
+    (re.compile(r"\bjewel\w*", re.IGNORECASE), "jewellery"),
+    (re.compile(r"\b(?:chartered|accountant|tax(?!(?:i|is|icab|icabs|iderm\w*|on\w*)\b)[a-z]*|ca\s+firm)\b", re.IGNORECASE), "tax / ca firm"),
+    (re.compile(r"\b(?:real estate|property|realty)\b", re.IGNORECASE), "real_estate"),
+    (re.compile(r"\b(?:grocery|kirana|supermarket|mart)\b", re.IGNORECASE), "grocery/general retail"),
+)
+
+
+def _extract_localized_text(value: Any) -> str:
+    if isinstance(value, dict):
+        return (value.get("text") or "").strip()
+    return str(value or "").strip()
+
+
+def _infer_category_from_keywords(*texts: str) -> Optional[str]:
+    for text in texts:
+        if not text:
+            continue
+        for pattern, category in _KEYWORD_CATEGORY_RULES:
+            if pattern.search(text):
+                return category
+    return None
+
+
 def map_places_types_to_category(
     primary_type: Optional[str],
     types: Optional[list] = None,
+    primary_type_display_name: Optional[str] = None,
+    display_name: Optional[str] = None,
 ) -> tuple[str, str, str]:
     """
     Map Places API primaryType / types to (category, suggested_label, suggested_business_type).
-    Unknown primary types map to ('other', human_label, 'service').
+    Falls back to keyword matching on primaryTypeDisplayName / displayName when types yield 'other'.
     """
     candidates = []
     if primary_type:
@@ -413,6 +446,13 @@ def map_places_types_to_category(
             return cat, "", btype
         if "restaurant" in candidate:
             return "restaurant", "", "food"
+
+    keyword_cat = _infer_category_from_keywords(
+        primary_type_display_name or "",
+        display_name or "",
+    )
+    if keyword_cat:
+        return keyword_cat, "", "service"
 
     label_source = ""
     for candidate in candidates:
@@ -458,16 +498,15 @@ def _normalize_website_url(raw_url: Any) -> str:
 
 def _format_lookup_payload(details: dict[str, Any], cached: bool = False) -> dict[str, Any]:
     place_id = details.get("id") or ""
-    display_name = details.get("displayName")
-    if isinstance(display_name, dict):
-        name = (display_name.get("text") or "").strip()
-    else:
-        name = str(display_name or "").strip()
+    name = _extract_localized_text(details.get("displayName"))
+    primary_type_display = _extract_localized_text(details.get("primaryTypeDisplayName"))
 
     city, area = extract_city_and_area(details.get("addressComponents"))
     category, suggested_label, suggested_btype = map_places_types_to_category(
         details.get("primaryType"),
         details.get("types"),
+        primary_type_display_name=primary_type_display,
+        display_name=name,
     )
 
     return {
