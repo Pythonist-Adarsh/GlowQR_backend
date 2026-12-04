@@ -404,7 +404,7 @@ INVENTED_SPECIFICS_CONFIG = {
         r"(?:study|course) material",
         r"(?:\d+\s*(?:minutes?|hours?|days?|weeks?)|an\s+hour)",
     ),
-    "jewellery_retail": (
+    "jewellery_retail_hard": (
         r"diamond-studded",
         r"gold",
         r"diamond",
@@ -420,9 +420,11 @@ INVENTED_SPECIFICS_CONFIG = {
         r"kundan",
         r"polki",
         r"metallic",
-        r"trim",
+    ),
+    "jewellery_retail_soft": (
         r"lightweight",
         r"handcrafted",
+        r"trim",
     ),
     "nonfood_all": (
         r"mazedar",
@@ -430,6 +432,30 @@ INVENTED_SPECIFICS_CONFIG = {
         r"mast",
     ),
 }
+
+
+def _is_jewellery_retail_context(effective_category: str, place_word: str) -> bool:
+    cat_low = (effective_category or "").lower()
+    pw = (place_word or "").lower().strip()
+    return (
+        any(tok in cat_low for tok in ("jewel", "retail", "fashion", "mart", "grocery", "boutique", "handbag"))
+        or pw in ("store", "mart")
+    )
+
+
+def _match_specific_terms(variant: str, patterns: list[str], allowed_blob: str) -> list[str]:
+    import re as _re
+    if not patterns:
+        return []
+    spec_re = _re.compile(r"\b(?:" + "|".join(patterns) + r")\b", _re.IGNORECASE)
+    matches = []
+    for match in spec_re.finditer(variant):
+        matched_word = match.group(0).lower().strip()
+        singular_word = matched_word[:-1] if matched_word.endswith("s") and len(matched_word) > 3 else matched_word
+        if matched_word in allowed_blob or singular_word in allowed_blob:
+            continue
+        matches.append(matched_word)
+    return matches
 
 
 def _find_invented_specific_hits(
@@ -441,37 +467,47 @@ def _find_invented_specific_hits(
     category_label: str,
     selected_items: list[str],
 ) -> list[str]:
-    """Return variants mentioning banned invented specifics unless supplied in name/label/items."""
+    """Return variants mentioning banned hard invented specifics unless supplied in name/label/items."""
     if not is_nonfood_cat:
         return []
-    import re as _re
-    cat_low = (effective_category or "").lower()
-    pw = (place_word or "").lower().strip()
-    is_jewellery_retail = (
-        any(tok in cat_low for tok in ("jewel", "retail", "fashion", "mart", "grocery", "boutique", "handbag"))
-        or pw in ("store", "mart")
-    )
+    is_jewellery_retail = _is_jewellery_retail_context(effective_category, place_word)
     patterns = list(INVENTED_SPECIFICS_CONFIG["nonfood_all"])
     if is_jewellery_retail:
-        patterns.extend(INVENTED_SPECIFICS_CONFIG["jewellery_retail"])
+        patterns.extend(INVENTED_SPECIFICS_CONFIG["jewellery_retail_hard"])
     else:
         patterns.extend(INVENTED_SPECIFICS_CONFIG["service_other"])
 
-    spec_re = _re.compile(r"\b(?:" + "|".join(patterns) + r")\b", _re.IGNORECASE)
     allowed_blob = " ".join(
         [business_name or "", category_label or "", *(selected_items or [])]
     ).lower()
 
     hits = []
     for variant in variants:
-        for match in spec_re.finditer(variant):
-            matched_word = match.group(0).lower().strip()
-            singular_word = matched_word[:-1] if matched_word.endswith("s") and len(matched_word) > 3 else matched_word
-            if matched_word in allowed_blob or singular_word in allowed_blob:
-                continue
+        if _match_specific_terms(variant, patterns, allowed_blob):
             hits.append(variant)
-            break
     return hits
+
+
+def _find_jewellery_soft_hits(
+    variant: str,
+    effective_category: str,
+    place_word: str,
+    is_nonfood_cat: bool,
+    business_name: str,
+    category_label: str,
+    selected_items: list[str],
+) -> list[str]:
+    """Return non-blocking soft jewellery/retail descriptor hits for observability logging only."""
+    if not is_nonfood_cat or not _is_jewellery_retail_context(effective_category, place_word):
+        return []
+    allowed_blob = " ".join(
+        [business_name or "", category_label or "", *(selected_items or [])]
+    ).lower()
+    return _match_specific_terms(
+        variant,
+        list(INVENTED_SPECIFICS_CONFIG["jewellery_retail_soft"]),
+        allowed_blob,
+    )
 
 
 def get_fallback_review(business_name: str, language: str, index: int, selected_items: list = None) -> str:
@@ -899,6 +935,7 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
     _bad_tokens = ("your city", "their city", "{", "}", "[business", "[city", "[name", "<name>", "<city")
 
     accepted_slots: list = [None] * variant_count
+    slot_soft_hits: list[int] = [0] * variant_count
     seen_norms: set[str] = set()
     attempts_used = 0
     rejected_variant_count = 0
@@ -1023,14 +1060,29 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                     return None, None, "duplicate_variant"
                 return fixed_text, cand_norm, None
 
+            def _accept_into_slot(slot_idx: int, fixed_text: str, cand_norm: str) -> None:
+                soft_terms = _find_jewellery_soft_hits(
+                    fixed_text,
+                    effective_category=effective_category,
+                    place_word=_place,
+                    is_nonfood_cat=_is_nonfood_cat,
+                    business_name=business_name,
+                    category_label=category_label,
+                    selected_items=items_list,
+                )
+                if soft_terms:
+                    print(f"[DEBUG] JEWELLERY_SOFT_HIT category={category} count={len(soft_terms)}")
+                slot_soft_hits[slot_idx] = len(soft_terms)
+                accepted_slots[slot_idx] = fixed_text
+                seen_norms.add(cand_norm)
+
             for slot_idx, candidate in zip(missing_indices, cleaned):
                 fixed, norm, reject_reason = _validate_candidate(candidate)
                 if reject_reason:
                     rejected_variant_count += 1
                     last_reject_reason = reject_reason
                     continue
-                accepted_slots[slot_idx] = fixed
-                seen_norms.add(norm)
+                _accept_into_slot(slot_idx, fixed, norm)
 
             for extra_cand in cleaned[len(missing_indices):]:
                 open_idx = next((idx for idx in missing_indices if accepted_slots[idx] is None), None)
@@ -1039,8 +1091,7 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                 fixed, norm, _reject_reason = _validate_candidate(extra_cand)
                 if fixed is None:
                     continue
-                accepted_slots[open_idx] = fixed
-                seen_norms.add(norm)
+                _accept_into_slot(open_idx, fixed, norm)
 
             # Ensure at least one accepted review mentions a selected item when retries remain
             accepted_now = [v for v in accepted_slots if v is not None]
@@ -1054,6 +1105,7 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                 if accepted_slots[last_idx] is not None:
                     seen_norms.discard(_norm_review(accepted_slots[last_idx]))
                     accepted_slots[last_idx] = None
+                    slot_soft_hits[last_idx] = 0
                     rejected_variant_count += 1
                     last_reject_reason = "missing_selected_item"
 

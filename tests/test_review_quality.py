@@ -465,6 +465,81 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(res_all_fb), 5)
         self.assertEqual(len(set(res_all_fb)), 5)
 
+    async def test_jewellery_retail_hard_vs_soft_split(self):
+        # Soft hits ("lightweight design", "handcrafted") pass on 1 call and never reject
+        soft_only = (
+            '["Loved the lightweight design of this Hand Bag at the store.", '
+            '"Each handcrafted piece looks elegant for daily styling.", '
+            '"Warm staff helped us browse the Hand Bag collection."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(soft_only),
+        ) as mock_soft, patch.object(groq_service, "_log_ai_event"):
+            res_soft = await groq_service.generate_reviews(
+                business_name="House of Aadayein",
+                category="Jewellery & Fashion Accessories",
+                overall_rating=5,
+                selected_items=["Hand Bag"],
+                plan="basic",
+            )
+        mock_soft.assert_called_once()
+        self.assertEqual(len(res_soft), 3)
+        self.assertIn("lightweight design", res_soft[0].lower())
+        self.assertIn("handcrafted", res_soft[1].lower())
+
+        # Hard words ("metallic trim" and "gold chain") are rejected unless in selected_items
+        hard_attempt = (
+            '["Sleek Clutch with shiny metallic trim at this store.", '
+            '"Also saw a classic gold chain near the Clutch counter.", '
+            '"Helpful staff and neat Clutch display at the store."]'
+        )
+        clean_replacements = (
+            '["Sleek Clutch with neat stitching and modern look at this store.", '
+            '"Pretty Clutch finish and warm service at the counter."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[_mock_groq_response(hard_attempt), _mock_groq_response(clean_replacements)],
+        ) as mock_hard, patch.object(groq_service, "_log_ai_event"):
+            res_hard = await groq_service.generate_reviews(
+                business_name="Shine Store",
+                category="jewellery",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Clutch"],
+                plan="basic",
+            )
+        self.assertEqual(mock_hard.call_count, 2)
+        joined_hard = " ".join(res_hard).lower()
+        self.assertNotIn("metallic trim", joined_hard)
+        self.assertNotIn("gold chain", joined_hard)
+        self.assertIn("Helpful staff and neat Clutch display at the store.", res_hard)
+
+        # Gold allowed when selected_items contains "Gold Chain"
+        allowed_gold_pair = (
+            '["Lovely Gold Chain designs and attentive service at the store.", '
+            '"Gold Chain craftsmanship and staff behaviour impressed us.", '
+            '"Clean display and warm guidance while picking a Gold Chain."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(allowed_gold_pair),
+        ) as mock_gold_ok, patch.object(groq_service, "_log_ai_event"):
+            res_gold_ok = await groq_service.generate_reviews(
+                business_name="Shine Store",
+                category="jewellery",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Gold Chain"],
+                plan="basic",
+            )
+        mock_gold_ok.assert_called_once()
+        self.assertIn("gold chain", res_gold_ok[0].lower())
+
 
 if __name__ == "__main__":
     unittest.main()
