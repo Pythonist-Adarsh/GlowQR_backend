@@ -896,8 +896,45 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
     final_reviews = []
     # Bug 2 & 7: category-aware food-word retry filter for non-food categories
     _food_re = _get_food_retry_regex(_place) if _is_nonfood_cat else None
-    
+    _bad_tokens = ("your city", "their city", "{", "}", "[business", "[city", "[name", "<name>", "<city")
+
+    accepted_slots: list = [None] * variant_count
+    seen_norms: set[str] = set()
+    attempts_used = 0
+    rejected_variant_count = 0
+    fallback_used_count = 0
+    last_reject_reason = None
+
+    def _norm_review(text_val: str) -> str:
+        return " ".join(text_val.lower().split())
+
+    def _build_attempt_prompt(attempt_idx: int) -> str:
+        missing_idxs = [i for i, v in enumerate(accepted_slots) if v is None]
+        if attempt_idx == 0 or len(missing_idxs) == variant_count:
+            return user_prompt
+        missing_n = len(missing_idxs)
+        slots_desc = ", ".join(
+            f"Slot {i + 1} ({'Hinglish' if i in (1, 3) else 'English'})"
+            for i in missing_idxs
+        )
+        kept_list = [v for v in accepted_slots if v is not None]
+        kept_block = "\n".join(f"- {v}" for v in kept_list)
+        needs_item_hint = ""
+        if items_list and not any(item.lower() in " ".join(kept_list).lower() for item in items_list):
+            needs_item_hint = f"\nYou MUST mention at least one of these items: {', '.join(items_list)}."
+        return (
+            user_prompt
+            + f"\n\nIMPORTANT PARTIAL REGENERATION: Keep previous finalized reviews untouched and generate ONLY {missing_n} new replacement review(s) for {slots_desc}.{needs_item_hint}"
+            + (f"\nDo NOT repeat or closely copy these already-accepted reviews:\n{kept_block}" if kept_block else "")
+            + f"\nOutput ONLY a valid JSON array of exactly {missing_n} string(s)."
+        )
+
     for attempt in range(max_retries):
+        missing_indices = [i for i, v in enumerate(accepted_slots) if v is None]
+        if not missing_indices:
+            break
+        attempts_used += 1
+        attempt_prompt = _build_attempt_prompt(attempt)
         try:
             text = ""
             try:
@@ -905,7 +942,7 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                     model="openai/gpt-oss-20b",
                     messages=[
                         {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": user_prompt}
+                        {"role": "user", "content": attempt_prompt}
                     ],
                     temperature=0.95,
                     max_tokens=2000,
@@ -933,7 +970,7 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                         model="meta-llama/Llama-3.3-70B-Instruct-Turbo",
                         messages=[
                             {"role": "system", "content": SYSTEM_PROMPT},
-                            {"role": "user", "content": user_prompt}
+                            {"role": "user", "content": attempt_prompt}
                         ],
                         temperature=0.95,
                         max_tokens=1200
@@ -941,120 +978,85 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                     text = response.choices[0].message.content.strip()
                 else:
                     raise groq_err
-            
+
             import re
             match = re.search(r'\[.*\]', text, re.DOTALL)
             if match:
                 text = match.group(0)
-                
+
             text = text.replace('```json', '').replace('```', '').strip()
-            
+
             try:
                 parsed = json.loads(text)
                 variants = parsed if isinstance(parsed, list) else []
             except Exception as e:
                 print(f"Failed to parse JSON from Groq: {e}\nRaw Text: {text}")
                 variants = []
-            
+
             cleaned = [v.strip() for v in variants if isinstance(v, str) and len(v.strip()) > 10]
 
-
-
-
-
-
-
-
-
-
-
-            # Bug 1: check for unresolved placeholders
-            _bad_tokens = ("your city", "their city", "{", "}", "[business", "[city", "[name", "<name>", "<city")
-            cleaned_after_placeholder = [v for v in cleaned if not any(t in v.lower() for t in _bad_tokens)]
-            if len(cleaned_after_placeholder) < len(cleaned):
-                print(f"[DEBUG] Attempt {attempt+1}: {len(cleaned) - len(cleaned_after_placeholder)} variant(s) had placeholder tokens, retrying...")
-                cleaned = cleaned_after_placeholder
-            else:
-                cleaned = cleaned_after_placeholder
-
-            is_valid = True
-            combined_reviews = " ".join(cleaned).lower()
-            if items_list and not any(item.lower() in combined_reviews for item in items_list):
-                print(f"[DEBUG] Attempt {attempt+1}: None of the items were mentioned in ANY review!")
-                is_valid = False
-            # Bug 2: for non-food categories, retry if banned food words appear
-            food_hit_variants = [v for v in cleaned if _food_re.search(v)] if _food_re else []
-            if food_hit_variants:
-                print(f"[DEBUG] Attempt {attempt+1}: {len(food_hit_variants)} non-food variant(s) contain food words, retrying...")
-                is_valid = False
-            invented_hit_variants = _find_invented_specific_hits(
-                cleaned,
-                effective_category=effective_category,
-                place_word=_place,
-                is_nonfood_cat=_is_nonfood_cat,
-                business_name=business_name,
-                category_label=category_label,
-                selected_items=items_list,
-            )
-            if invented_hit_variants:
-                print(f"[DEBUG] Attempt {attempt+1}: {len(invented_hit_variants)} variant(s) contain invented specifics, retrying...")
-                is_valid = False
-            gendered_hit_variants = [v for v in cleaned if _GENDERED_HINGLISH_RE.search(v)]
-            if gendered_hit_variants:
-                print(f"[DEBUG] Attempt {attempt+1}: {len(gendered_hit_variants)} variant(s) contain gendered Hinglish endings, retrying...")
-                is_valid = False
-            if is_valid and len(cleaned) >= variant_count:
-                unique_reviews = set(cleaned)
-                if len(unique_reviews) < len(cleaned):
-                    print(f"[DEBUG] Attempt {attempt+1}: Found duplicate reviews. Retrying...")
-                    is_valid = False
-            # Bug 1: if cleaned is empty after placeholder filter, force retry
-            if len(cleaned) == 0 and attempt < max_retries - 1:
-                print(f"[DEBUG] Attempt {attempt+1}: All variants filtered out, retrying...")
-                is_valid = False
-
-            if not is_valid and attempt < max_retries - 1:
-                print(f"[DEBUG] Retrying generation... (Attempt {attempt + 1}/{max_retries})")
-                continue
-                
-            if not is_valid and attempt == max_retries - 1:
-                if (_is_nonfood_cat and food_hit_variants) or invented_hit_variants or gendered_hit_variants:
-                    reason = (
-                        "gendered_hinglish_exhausted"
-                        if gendered_hit_variants
-                        else "nonfood_invented_specifics_exhausted"
-                        if invented_hit_variants
-                        else "nonfood_banned_words_exhausted"
-                    )
-                    print(f"[CRITICAL WARNING] All {max_retries} attempts matched validator ({reason}); using get_fallback_review().")
-                    _log_ai_event(business_name, category, "fallback", reason)
-                    final_reviews = [get_fallback_review(business_name, 'hinglish' if i >= 3 else 'english', i, selected_items) for i in range(variant_count)]
-                    break
-                print(f"[CRITICAL WARNING] Review generation failed to include all items or avoid duplicates after {max_retries} attempts.")
-
-            enforced = []
-            for review in cleaned:
-                fixed = review
-                fixed = re.sub(r'\brestaurant\b', _place, fixed, flags=re.IGNORECASE)
+            def _validate_candidate(raw_cand: str):
+                fixed_text = re.sub(r'\brestaurant\b', _place, raw_cand, flags=re.IGNORECASE)
                 if _non_dining:
-                    fixed = re.sub(r'\bdinner kiya\b', f'{_place} visit kiya', fixed, flags=re.IGNORECASE)
-                    fixed = re.sub(r'\blunch kiya\b', f'{_place} visit kiya', fixed, flags=re.IGNORECASE)
-                    fixed = re.sub(r'\bdinner\b', 'visit', fixed, flags=re.IGNORECASE)
-                    fixed = re.sub(r'\blunch\b', 'visit', fixed, flags=re.IGNORECASE)
-                enforced.append(fixed)
-            cleaned = enforced
-            
-            while len(cleaned) < variant_count:
-                lang = 'hinglish' if len(cleaned) >= 3 else 'english'
-                print("[DEBUG] GROQ_FALLBACK_USED")
-                _log_ai_event(business_name, category, "fallback", "partial_generation_fail")
-                cleaned.append(get_fallback_review(business_name, lang, len(cleaned), selected_items))
-                
-            final_reviews = cleaned[:variant_count]
-            print(f"[DEBUG] GROQ_SUCCESS ({len(cleaned)} AI variants generated)")
-            _log_ai_event(business_name, category, "success")
-            break
-            
+                    fixed_text = re.sub(r'\bdinner kiya\b', f'{_place} visit kiya', fixed_text, flags=re.IGNORECASE)
+                    fixed_text = re.sub(r'\blunch kiya\b', f'{_place} visit kiya', fixed_text, flags=re.IGNORECASE)
+                    fixed_text = re.sub(r'\bdinner\b', 'visit', fixed_text, flags=re.IGNORECASE)
+                    fixed_text = re.sub(r'\blunch\b', 'visit', fixed_text, flags=re.IGNORECASE)
+                if any(t in fixed_text.lower() for t in _bad_tokens):
+                    return None, None, "unresolved_placeholder"
+                if _food_re and _food_re.search(fixed_text):
+                    return None, None, "nonfood_banned_words_exhausted"
+                if _find_invented_specific_hits(
+                    [fixed_text],
+                    effective_category=effective_category,
+                    place_word=_place,
+                    is_nonfood_cat=_is_nonfood_cat,
+                    business_name=business_name,
+                    category_label=category_label,
+                    selected_items=items_list,
+                ):
+                    return None, None, "nonfood_invented_specifics_exhausted"
+                if _GENDERED_HINGLISH_RE.search(fixed_text):
+                    return None, None, "gendered_hinglish_exhausted"
+                cand_norm = _norm_review(fixed_text)
+                if cand_norm in seen_norms:
+                    return None, None, "duplicate_variant"
+                return fixed_text, cand_norm, None
+
+            for slot_idx, candidate in zip(missing_indices, cleaned):
+                fixed, norm, reject_reason = _validate_candidate(candidate)
+                if reject_reason:
+                    rejected_variant_count += 1
+                    last_reject_reason = reject_reason
+                    continue
+                accepted_slots[slot_idx] = fixed
+                seen_norms.add(norm)
+
+            for extra_cand in cleaned[len(missing_indices):]:
+                open_idx = next((idx for idx in missing_indices if accepted_slots[idx] is None), None)
+                if open_idx is None:
+                    break
+                fixed, norm, _reject_reason = _validate_candidate(extra_cand)
+                if fixed is None:
+                    continue
+                accepted_slots[open_idx] = fixed
+                seen_norms.add(norm)
+
+            # Ensure at least one accepted review mentions a selected item when retries remain
+            accepted_now = [v for v in accepted_slots if v is not None]
+            if (
+                items_list
+                and len(accepted_now) == variant_count
+                and not any(item.lower() in " ".join(accepted_now).lower() for item in items_list)
+                and attempt < max_retries - 1
+            ):
+                last_idx = variant_count - 1
+                if accepted_slots[last_idx] is not None:
+                    seen_norms.discard(_norm_review(accepted_slots[last_idx]))
+                    accepted_slots[last_idx] = None
+                    rejected_variant_count += 1
+                    last_reject_reason = "missing_selected_item"
+
         except Exception as e:
             print(f"Groq error: {e}")
             if attempt == max_retries - 1:
@@ -1068,11 +1070,30 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                             LAST_RATE_LIMIT_ALERT_TIME = current_time
                         except Exception as email_e:
                             print(f"Failed to send rate limit alert: {email_e}")
-                
-                print("[DEBUG] GROQ_FALLBACK_USED (Total Groq Failure)")
-                _log_ai_event(business_name, category, "fallback", "api_error" if "groq_err" in locals() or "429" in str(e) else "total_failure")
-                fallbacks = [get_fallback_review(business_name, 'hinglish' if i >= 3 else 'english', i, selected_items) for i in range(variant_count)]
-                final_reviews = fallbacks
+                last_reject_reason = last_reject_reason or ("api_error" if "groq_err" in locals() or "429" in str(e) else "total_failure")
+
+    for idx in range(variant_count):
+        if accepted_slots[idx] is None:
+            lang = 'hinglish' if idx >= 3 else 'english'
+            chosen_fb = None
+            for offset in range(5):
+                candidate_fb = get_fallback_review(business_name, lang, idx + offset, selected_items)
+                if _norm_review(candidate_fb) not in seen_norms:
+                    chosen_fb = candidate_fb
+                    break
+            if chosen_fb is None:
+                chosen_fb = get_fallback_review(business_name, lang, idx, selected_items)
+            accepted_slots[idx] = chosen_fb
+            seen_norms.add(_norm_review(chosen_fb))
+            fallback_used_count += 1
+
+    final_reviews = accepted_slots[:variant_count]
+    if fallback_used_count > 0:
+        print(f"[DEBUG] GROQ_FALLBACK_USED ({fallback_used_count}/{variant_count}, reason={last_reject_reason})")
+        _log_ai_event(business_name, category, "fallback", last_reject_reason or "partial_generation_fail")
+    else:
+        print(f"[DEBUG] GROQ_SUCCESS ({len(final_reviews)} AI variants generated)")
+        _log_ai_event(business_name, category, "success")
 
     if return_debug:
         return {

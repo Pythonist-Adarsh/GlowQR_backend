@@ -99,7 +99,14 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="basic",
             )
         self.assertEqual(mock_bad.call_count, 3)
-        self.assertEqual(res_fallback, ["Fallback jewellery review"] * 3)
+        self.assertEqual(
+            res_fallback,
+            [
+                "Fallback jewellery review",
+                "Bridal Set ka design aur staff behaviour kaafi accha tha.",
+                "Polite staff helped us pick a lovely Bridal Set today.",
+            ],
+        )
 
         # Allowed on first attempt when selected_items is "Gold Chain"
         allowed_gold = (
@@ -145,7 +152,14 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="basic",
             )
         self.assertEqual(mock_mazedar.call_count, 3)
-        self.assertEqual(res, ["Fallback NEET review"] * 3)
+        self.assertEqual(
+            res,
+            [
+                "Helpful teachers and clear explanation for NEET classes.",
+                "Fallback NEET review",
+                "Good faculty support and consistent NEET classes.",
+            ],
+        )
 
         # House of Aadayein exact variants pass on first try
         aadayein_reviews = (
@@ -223,7 +237,14 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="basic",
             )
         self.assertEqual(mock_c.call_count, 3)
-        self.assertEqual(res_fb, ["Fallback neutral review"] * 3)
+        self.assertEqual(
+            res_fb,
+            [
+                "Staff response slow raha during NEET enquiry.",
+                "Fallback neutral review",
+                "Disorganised scheduling for NEET students.",
+            ],
+        )
 
     async def test_negative_review_scope_rule_in_1_and_2_star_absent_in_5_star(self):
         for rating in (1, 2):
@@ -345,6 +366,104 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 dns_resolver=_public_dns,
             )
         self.assertEqual(r_cafe["category"], "cafe")
+
+    async def test_per_variant_partial_regeneration_and_no_duplicates(self):
+        # 1) 1 bad of 5 variants keeps the 4 clean originals and asks for ONLY 1 replacement
+        prompts_seen = []
+        attempt1_five = (
+            '["Original clean NEET review one from student.", '
+            '"Agli baar bhi yahan zaroor aaungi NEET batch ke liye.", '
+            '"Original clean NEET review three with great clarity.", '
+            '"NEET preparation kaafi smooth rahi aur teachers supportive hain.", '
+            '"Original clean NEET review five from happy parent."]'
+        )
+        replacement_one = '["Replaced second slot NEET review without gendered ending."]'
+
+        def fake_partial(**kwargs):
+            prompts_seen.append(kwargs["messages"][1]["content"])
+            if len(prompts_seen) == 1:
+                return _mock_groq_response(attempt1_five)
+            return _mock_groq_response(replacement_one)
+
+        with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_partial), \
+             patch.object(groq_service, "_log_ai_event"):
+            res = await groq_service.generate_reviews(
+                business_name="Vernika Academy",
+                category="education",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["NEET"],
+                plan="premium",
+            )
+        self.assertEqual(len(prompts_seen), 2)
+        self.assertIn("only 1 new replacement", prompts_seen[1].lower())
+        self.assertIn("Original clean NEET review one from student.", res)
+        self.assertIn("Original clean NEET review three with great clarity.", res)
+        self.assertIn("NEET preparation kaafi smooth rahi aur teachers supportive hain.", res)
+        self.assertIn("Original clean NEET review five from happy parent.", res)
+        self.assertIn("Replaced second slot NEET review without gendered ending.", res)
+        self.assertEqual(len(res), 5)
+        self.assertEqual(len(set(res)), 5)
+
+        # 2) If that 1 bad slot keeps failing across 2 extra attempts, ONLY that 1 slot uses fallback
+        attempt1_one_bad_mock = (
+            '["Original one for NEET coaching here.", '
+            '"NEET ka syllabus kaafi accha tha.", '
+            '"Original three with mock tests invention.", '
+            '"NEET classes kaafi organized rahi yahan.", '
+            '"Original five for NEET preparation."]'
+        )
+        still_bad = '["Still inventing mock tests on retry."]'
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[
+                _mock_groq_response(attempt1_one_bad_mock),
+                _mock_groq_response(still_bad),
+                _mock_groq_response(still_bad),
+            ],
+        ) as mock_p3, patch.object(groq_service, "_log_ai_event"):
+            res_partial_fb = await groq_service.generate_reviews(
+                business_name="Vernika Academy",
+                category="education",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["NEET"],
+                plan="premium",
+            )
+        self.assertEqual(mock_p3.call_count, 3)
+        self.assertEqual(len(res_partial_fb), 5)
+        self.assertEqual(len(set(res_partial_fb)), 5)
+        self.assertEqual(res_partial_fb[0], "Original one for NEET coaching here.")
+        self.assertEqual(res_partial_fb[1], "NEET ka syllabus kaafi accha tha.")
+        self.assertEqual(res_partial_fb[3], "NEET classes kaafi organized rahi yahan.")
+        self.assertEqual(res_partial_fb[4], "Original five for NEET preparation.")
+        self.assertNotIn("mock tests", res_partial_fb[2].lower())
+
+        # 3) All 5 bad on all 3 attempts still returns 5 valid non-duplicate items
+        all_bad_five = (
+            '["Invented mock tests one.", '
+            '"Invented mock tests two.", '
+            '"Invented mock tests three.", '
+            '"Invented mock tests four.", '
+            '"Invented mock tests five."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(all_bad_five),
+        ) as mock_all_bad, patch.object(groq_service, "_log_ai_event"):
+            res_all_fb = await groq_service.generate_reviews(
+                business_name="Vernika Academy",
+                category="education",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["NEET"],
+                plan="premium",
+            )
+        self.assertEqual(mock_all_bad.call_count, 3)
+        self.assertEqual(len(res_all_fb), 5)
+        self.assertEqual(len(set(res_all_fb)), 5)
 
 
 if __name__ == "__main__":
