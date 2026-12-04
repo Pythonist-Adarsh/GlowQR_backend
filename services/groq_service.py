@@ -1140,12 +1140,19 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
             fallback_used_count += 1
 
     final_reviews = accepted_slots[:variant_count]
+    soft_hits = sum(slot_soft_hits)
     if fallback_used_count > 0:
         print(f"[DEBUG] GROQ_FALLBACK_USED ({fallback_used_count}/{variant_count}, reason={last_reject_reason})")
         _log_ai_event(business_name, category, "fallback", last_reject_reason or "partial_generation_fail")
     else:
         print(f"[DEBUG] GROQ_SUCCESS ({len(final_reviews)} AI variants generated)")
         _log_ai_event(business_name, category, "success")
+
+    print(
+        f"[REVIEW_SUMMARY] category={category} overall_rating={overall_rating} "
+        f"attempts={attempts_used} rejected_variant_count={rejected_variant_count} "
+        f"fallback_used_count={fallback_used_count} soft_hits={soft_hits}"
+    )
 
     if return_debug:
         return {

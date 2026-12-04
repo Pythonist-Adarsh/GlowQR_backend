@@ -540,6 +540,47 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         mock_gold_ok.assert_called_once()
         self.assertIn("gold chain", res_gold_ok[0].lower())
 
+    async def test_summary_log_line_once_per_call_and_privacy_safe(self):
+        import io
+        from contextlib import redirect_stdout
+
+        attempt1 = (
+            '["Loved the lightweight design of this Tote Bag.", '
+            '"Sleek gold chain Tote Bag with bright finish.", '
+            '"Each handcrafted Tote Bag looked neat at the store."]'
+        )
+        attempt_bad_retry = '["Still includes gold chain on retry."]'
+        buf = io.StringIO()
+        with redirect_stdout(buf), patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[
+                _mock_groq_response(attempt1),
+                _mock_groq_response(attempt_bad_retry),
+                _mock_groq_response(attempt_bad_retry),
+            ],
+        ), patch.object(groq_service, "_log_ai_event"):
+            await groq_service.generate_reviews(
+                business_name="Confidential Jewel Mart",
+                category="Jewellery & Fashion Accessories",
+                overall_rating=4,
+                selected_items=["Tote Bag"],
+                plan="basic",
+            )
+
+        summary_lines = [ln for ln in buf.getvalue().splitlines() if ln.startswith("[REVIEW_SUMMARY]")]
+        self.assertEqual(len(summary_lines), 1)
+        line = summary_lines[0]
+        self.assertIn("category=Jewellery & Fashion Accessories", line)
+        self.assertIn("overall_rating=4", line)
+        self.assertIn("attempts=3", line)
+        self.assertIn("rejected_variant_count=3", line)
+        self.assertIn("fallback_used_count=1", line)
+        self.assertIn("soft_hits=2", line)
+        self.assertNotIn("Confidential Jewel Mart", line)
+        self.assertNotIn("Tote Bag", line)
+        self.assertNotIn("lightweight", line)
+
 
 if __name__ == "__main__":
     unittest.main()
