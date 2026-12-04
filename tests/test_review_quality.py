@@ -334,6 +334,12 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             ("Sharma Chartered Accountants", "tax / ca firm"),
             ("Prime Realty Advisory", "real_estate"),
             ("Fresh Kirana Mart", "grocery/general retail"),
+            ("Smart Salon", "salon"),
+            ("Martin Tailors", "other"),
+            ("Taxi Service", "other"),
+            ("Taxcare Lucknow", "tax / ca firm"),
+            ("Apex Math Class", "education"),
+            ("Classic Tailors", "other"),
         ]
         for idx, (biz_name, expected_cat) in enumerate(cases):
             details = {

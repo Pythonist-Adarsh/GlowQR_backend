@@ -391,13 +391,13 @@ def extract_city_and_area(address_components: Optional[list]) -> tuple[str, str]
 
 _KEYWORD_CATEGORY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bdental\b", re.IGNORECASE), "dental clinic"),
-    (re.compile(r"\b(?:coaching|tuition|academy|institute|classes|school|college|tutor)\b", re.IGNORECASE), "education"),
+    (re.compile(r"\b(?:coaching|tuition|academy|institute|class(?:es)?|school|college|tutor)\b", re.IGNORECASE), "education"),
     (re.compile(r"\b(?:salon|parlour|parlor|beauty|barber)\b", re.IGNORECASE), "salon"),
     (re.compile(r"\b(?:clinic|hospital|doctor)\b", re.IGNORECASE), "doctor clinic"),
     (re.compile(r"\b(?:gym|fitness|yoga)\b", re.IGNORECASE), "gym"),
     (re.compile(r"\b(?:hotel|lodge|resort)\b", re.IGNORECASE), "hotel"),
     (re.compile(r"\bjewel\w*", re.IGNORECASE), "jewellery"),
-    (re.compile(r"\b(?:chartered|accountant|tax|ca firm)\b", re.IGNORECASE), "tax / ca firm"),
+    (re.compile(r"\b(?:chartered|accountant|tax(?!(?:i|is|icab|icabs|iderm\w*|on\w*)\b)[a-z]*|ca\s+firm)\b", re.IGNORECASE), "tax / ca firm"),
     (re.compile(r"\b(?:real estate|property|realty)\b", re.IGNORECASE), "real_estate"),
     (re.compile(r"\b(?:grocery|kirana|supermarket|mart)\b", re.IGNORECASE), "grocery/general retail"),
 )
