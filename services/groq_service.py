@@ -313,6 +313,7 @@ LANGUAGE PURITY — ZERO TOLERANCE:
 - Never use back-to-back repeated Hindi filler words like "thoda thoda", "kaafi kaafi", "bahut bahut", or "ekdum ekdum".
 - Keep the Hinglish tone grounded and natural for non-restaurant categories (clinics, coaching institutes, CA firms, salons, stores) — never use casual hangout slang like "maza aaya" or "mast".
 - Keep Hinglish strictly gender-neutral: never use first-person gendered verb endings such as karungi/karunga, aaungi/aaunga, or chahungi/chahunga ("isliye nahi lena chahunga" is NOT allowed); use neutral phrasing like "dobara nahi aana chahenge" or prefer "dobara nahi aana hoga".
+- NEVER use female-only Hinglish verb forms or endings such as "aayi", "ayi", "hui", "gayi", "khush hui", "karti hoon", or "kar rahi thi" — keep every Hinglish line gender-neutral.
 - BOTH styles must each be at least 20 words and at most 60 words.
 
 🔁 WORD REPETITION CONTROL
@@ -346,6 +347,7 @@ Include natural human imperfections:
 - Some casual tone
 - Some without punctuation perfection
 - Some without subject ("Really good service", "Kaafi smooth process tha")
+- NEVER end abruptly with a short 1–2 word sentence (e.g., "Khatam.", "Bas.", "Done.") and always end every review with proper terminal punctuation (., !, or ?).
 
 CATEGORY-SPECIFIC LANGUAGE — HIGHEST PRIORITY RULE:
 - You will receive a place_word in every request indicating the exact business type
@@ -367,6 +369,8 @@ You MUST subtly optimize reviews for LOCAL SEO without triggering spam signals.
 📏 FACTUAL GROUNDING — USE ONLY SUPPLIED FACTS:
 - Use ONLY supplied facts (business name, category/label, city, selected services/items).
 - Never invent specifics such as mock tests, homework, fee structure, scholarships, rankings, results, discounts, staff names, prices, or years of experience.
+- Never invent words like "project", "projects", "real-world", "hands-on", or "marks" unless supplied in the business details.
+- Include a relative or person story (e.g., mama, chacha, bhabhi, sister, wife, mom, dad, friend ke saath) in MAX 1 review per batch.
 """
 
 def _get_food_retry_regex(place_word: str):
@@ -384,6 +388,52 @@ def _get_food_retry_regex(place_word: str):
 
 import re as _re_mod
 _GENDERED_HINGLISH_RE = _re_mod.compile(r"\b[a-z]+(?:ungi|unga)\b", _re_mod.IGNORECASE)
+_FEMALE_ONLY_HINGLISH_RE = _re_mod.compile(
+    r"\b(?:"
+    r"aayi|ayi|hui|huyi|gayi|gyi|"
+    r"khush\s+hui|"
+    r"(?:karti|chahti|sochti|rehti|rahti|jaati|aati|dekhti|samajhti|bolti)\s+(?:hoon|hu|hun|thi)|"
+    r"(?:kar|aa|ja|soch|dekh|bol|le|de|reh|rah)\s+rahi\s+(?:hoon|hu|hun|thi)|"
+    r"main\s+(?:thi|karti|chahti|sochti|rehti|rahti|aati|jaati|jati|dekhti|samajhti)"
+    r")\b",
+    _re_mod.IGNORECASE,
+)
+_RELATIVE_STORY_RE = _re_mod.compile(
+    r"\b(?:"
+    r"mama|mami|chacha|chachi|tau|tai|mausa|mausi|bua|fufa|"
+    r"bhabhi|bhaiya|behen|behna|bahen|didi|jiju|"
+    r"sister|brother|wife|husband|biwi|pati|"
+    r"mom|mummy|maa|dad|papa|father|mother|parents|"
+    r"cousin|uncle|aunt|aunty|dadi|dada|nani|nana|"
+    r"beta|beti|fiance|fiancee|spouse|in-laws|"
+    r"friends?\s+ke\s+saath|dost(?:on|o)?\s+ke\s+saath|"
+    r"with\s+(?:my|a|our)\s+friends?|"
+    r"(?:my|a)\s+friend(?:'s)?|"
+    r"family\s+(?:ke\s+saath|outing|trip|dinner|function|shopping|visit|member)|"
+    r"with\s+(?:my|our)\s+family"
+    r")\b",
+    _re_mod.IGNORECASE,
+)
+
+
+def _has_abrupt_ending(text: str) -> bool:
+    """Reject reviews missing terminal punctuation or ending with a <=2-word sentence."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return True
+    if not _re_mod.search(r'[.!?…]["\')\]]*$', stripped):
+        return True
+    body = _re_mod.sub(r'[.!?…"\')\]]+$', '', stripped).strip()
+    if not body:
+        return True
+    sentences = [
+        seg.strip()
+        for seg in _re_mod.split(r'(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bMrs)(?<!\bSt)(?<!\bRs)[.!?…]+\s+', body)
+        if seg.strip()
+    ]
+    last_sentence = sentences[-1] if sentences else body
+    words = _re_mod.findall(r"[A-Za-z0-9\u0900-\u097F'-]+", last_sentence)
+    return len(words) <= 2
 
 
 INVENTED_SPECIFICS_CONFIG = {
@@ -430,6 +480,10 @@ INVENTED_SPECIFICS_CONFIG = {
         r"mazedar",
         r"maza",
         r"mast",
+        r"projects?",
+        r"real-world",
+        r"hands-on",
+        r"marks",
     ),
 }
 
@@ -1055,6 +1109,14 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                     return None, None, "nonfood_invented_specifics_exhausted"
                 if _GENDERED_HINGLISH_RE.search(fixed_text):
                     return None, None, "gendered_hinglish_exhausted"
+                if _FEMALE_ONLY_HINGLISH_RE.search(fixed_text):
+                    return None, None, "female_only_hinglish"
+                if _has_abrupt_ending(fixed_text):
+                    return None, None, "abrupt_ending"
+                if _RELATIVE_STORY_RE.search(fixed_text) and any(
+                    _RELATIVE_STORY_RE.search(v) for v in accepted_slots if v is not None
+                ):
+                    return None, None, "relative_story_limit"
                 cand_norm = _norm_review(fixed_text)
                 if cand_norm in seen_norms:
                     return None, None, "duplicate_variant"
@@ -1126,7 +1188,7 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
 
     for idx in range(variant_count):
         if accepted_slots[idx] is None:
-            lang = 'hinglish' if idx >= 3 else 'english'
+            lang = 'hinglish' if idx in (1, 3) else 'english'
             chosen_fb = None
             for offset in range(5):
                 candidate_fb = get_fallback_review(business_name, lang, idx + offset, selected_items)

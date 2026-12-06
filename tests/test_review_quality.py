@@ -587,6 +587,413 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Tote Bag", line)
         self.assertNotIn("lightweight", line)
 
+    async def test_invented_nonfood_words_project_realworld_handson_marks(self):
+        # Negative 1: "projects" and "hands-on" rejected on education when not in selected_items
+        bad_edu = (
+            '["Good NEET coaching with real-world examples and projects here.", '
+            '"NEET preparation ke liye hands-on guidance kaafi helpful tha.", '
+            '"Supportive teachers and structured NEET classes for students."]'
+        )
+        clean_edu = (
+            '["Clear concepts and supportive teachers for NEET coaching here.", '
+            '"NEET preparation kaafi smooth raha aur teachers helpful hain."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[_mock_groq_response(bad_edu), _mock_groq_response(clean_edu)],
+        ) as mock_edu, patch.object(groq_service, "_log_ai_event"):
+            res_edu = await groq_service.generate_reviews(
+                business_name="Vernika Academy",
+                category="education",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["NEET"],
+                plan="basic",
+            )
+        self.assertEqual(mock_edu.call_count, 2)
+        joined = " ".join(res_edu).lower()
+        self.assertNotIn("projects", joined)
+        self.assertNotIn("hands-on", joined)
+
+        # Negative 2: "marks" and "project" rejected on other non-food (e.g. tax / ca firm)
+        bad_marks = (
+            '["Clear GST Filing support and high marks for professionalism.", '
+            '"Clean GST Filing project handling aur smooth documentation raha.", '
+            '"Reliable GST Filing guidance and polite staff throughout."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(bad_marks),
+        ) as mock_marks, patch.object(groq_service, "_log_ai_event") as mock_log:
+            res_marks = await groq_service.generate_reviews(
+                business_name="Apex Tax Consultants",
+                category="tax / ca firm",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["GST Filing"],
+                plan="basic",
+            )
+        self.assertEqual(mock_marks.call_count, 3)
+        self.assertEqual(mock_log.call_args.args[2], "fallback")
+        self.assertEqual(mock_log.call_args.args[3], "nonfood_invented_specifics_exhausted")
+        self.assertEqual(res_marks[2], "Reliable GST Filing guidance and polite staff throughout.")
+
+        # Positive 1: allowed when present in selected_items / business_name
+        allowed_items = (
+            '["Practical Real-World Project guidance with attentive mentors here.", '
+            '"Hands-On workshop aur Real-World Project work kaafi clear raha.", '
+            '"Polite team and smooth Real-World Project coordination overall."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(allowed_items),
+        ) as mock_pos1, patch.object(groq_service, "_log_ai_event"):
+            res_pos1 = await groq_service.generate_reviews(
+                business_name="Skill Lab",
+                category="education",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Real-World Project", "Hands-On"],
+                plan="basic",
+            )
+        mock_pos1.assert_called_once()
+        self.assertIn("Real-World Project", res_pos1[0])
+
+        # Positive 2: neutral words like "benchmark" / "mark" do not falsely trigger "marks"
+        clean_tax = (
+            '["GST Filing met every benchmark for clarity and politeness.", '
+            '"Smooth GST Filing process aur staff kaafi cooperative tha.", '
+            '"Timely GST Filing assistance with clear documentation steps."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(clean_tax),
+        ) as mock_pos2, patch.object(groq_service, "_log_ai_event"):
+            res_pos2 = await groq_service.generate_reviews(
+                business_name="Apex Tax Consultants",
+                category="tax / ca firm",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["GST Filing"],
+                plan="basic",
+            )
+        mock_pos2.assert_called_once()
+        self.assertEqual(len(res_pos2), 3)
+
+    async def test_female_only_hinglish_validator(self):
+        # Negative 1: "aayi" and "khush hui" rejected with reason female_only_hinglish
+        bad_f1 = (
+            '["Polite staff and clean salon during my Haircut visit.", '
+            '"Yahan pehli baar aayi aur Haircut dekh kar bahut khush hui.", '
+            '"Quick appointment handling and neat Haircut styling today."]'
+        )
+        retry_f1 = '["Yahan pehli baar aayi aur Haircut dekh kar bahut khush hui."]'
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[
+                _mock_groq_response(bad_f1),
+                _mock_groq_response(retry_f1),
+                _mock_groq_response(retry_f1),
+            ],
+        ) as mock_f1, patch.object(groq_service, "_log_ai_event") as mock_log1:
+            res_f1 = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        self.assertEqual(mock_f1.call_count, 3)
+        self.assertEqual(mock_log1.call_args.args[3], "female_only_hinglish")
+        self.assertNotIn("aayi", res_f1[1].lower())
+
+        # Negative 2: "ayi" and "gayi" / "kar rahi thi" rejected with reason female_only_hinglish
+        bad_f2 = (
+            '["Good Haircut service with attentive staff at the salon.", '
+            '"Shaam ko salon ayi aur Haircut ke baad jaldi ghar gayi.", '
+            '"Calm atmosphere and clean tools throughout our Haircut."]'
+        )
+        retry_f2 = '["Shaam ko salon ayi aur Haircut ke baad jaldi ghar gayi."]'
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[
+                _mock_groq_response(bad_f2),
+                _mock_groq_response(retry_f2),
+                _mock_groq_response(retry_f2),
+            ],
+        ) as mock_f2, patch.object(groq_service, "_log_ai_event") as mock_log2:
+            await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        self.assertEqual(mock_f2.call_count, 3)
+        self.assertEqual(mock_log2.call_args.args[3], "female_only_hinglish")
+
+        # Positive 1: neutral Hinglish ("thi", "rahi", "sahi", "chai") passes cleanly
+        ok_neutral = (
+            '["Warm hospitality and neat Haircut setup at this salon.", '
+            '"Service achi thi, chai sahi lagi aur Haircut smooth raha.", '
+            '"Helpful staff and tidy stations during our Haircut visit."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(ok_neutral),
+        ) as mock_ok1, patch.object(groq_service, "_log_ai_event"):
+            res_ok1 = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        mock_ok1.assert_called_once()
+        self.assertEqual(len(res_ok1), 3)
+
+        # Positive 2: object-feminine "Hand Bag kharidi ... match karti hai" stays allowed
+        ok_aadayein = (
+            '["Helpful staff showed a curated Hand Bag selection today.", '
+            '"Maine ek Hand Bag kharidi, jo daily outfits ke saath match karti hai.", '
+            '"Clean display and polite guidance while picking a Hand Bag."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(ok_aadayein),
+        ) as mock_ok2, patch.object(groq_service, "_log_ai_event"):
+            res_ok2 = await groq_service.generate_reviews(
+                business_name="House of Aadayein",
+                category="Jewellery & Fashion Accessories",
+                overall_rating=5,
+                selected_items=["Hand Bag"],
+                plan="basic",
+            )
+        mock_ok2.assert_called_once()
+        self.assertIn("kharidi", res_ok2[1])
+
+    async def test_abrupt_ending_validator(self):
+        # Negative 1: no terminal punctuation
+        no_punct = (
+            '["Polite staff and clean Haircut setup at this salon.", '
+            '"Haircut kaafi acha tha aur staff helpful raha", '
+            '"Smooth booking and calm vibe during our Haircut."]'
+        )
+        retry_np = '["Haircut kaafi acha tha aur staff helpful raha"]'
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[
+                _mock_groq_response(no_punct),
+                _mock_groq_response(retry_np),
+                _mock_groq_response(retry_np),
+            ],
+        ) as mock_np, patch.object(groq_service, "_log_ai_event") as mock_log_np:
+            res_np = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        self.assertEqual(mock_np.call_count, 3)
+        self.assertEqual(mock_log_np.call_args.args[3], "abrupt_ending")
+        self.assertTrue(res_np[1].endswith("."))
+
+        # Negative 2: <= 2-word final sentences ("Khatam.", "Bas.", "Done.")
+        short_end = (
+            '["Great Haircut and clean studio space. Done.", '
+            '"Haircut acha raha aur staff polite tha. Bas.", '
+            '"Clean chairs and calm vibe. Khatam."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(short_end),
+        ) as mock_se, patch.object(groq_service, "_log_ai_event") as mock_log_se:
+            res_se = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        self.assertEqual(mock_se.call_count, 3)
+        self.assertEqual(mock_log_se.call_args.args[3], "abrupt_ending")
+        self.assertEqual(len(res_se), 3)
+
+        # Positive 1 & 2: >= 3-word ending sentences with ".", "!", and abbreviation "Dr."
+        valid_endings = (
+            '["Consulted Dr. Mehta for Checkup at this neat clinic.", '
+            '"Checkup kaafi smooth tha aur staff ne ache se guide kiya!", '
+            '"Clean waiting room and helpful reception. Will return again."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(valid_endings),
+        ) as mock_ve, patch.object(groq_service, "_log_ai_event"):
+            res_ve = await groq_service.generate_reviews(
+                business_name="Care Clinic",
+                category="doctor clinic",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Checkup"],
+                plan="basic",
+            )
+        mock_ve.assert_called_once()
+        self.assertEqual(len(res_ve), 3)
+
+    async def test_max_one_relative_story_per_batch(self):
+        # Negative 1: 2 relative stories ("Mama" + "Friend ke saath") -> keeps 1st, rejects 2nd
+        two_stories = (
+            '["Mama suggested this salon and the Haircut turned out great.", '
+            '"Friend ke saath aaya aur Haircut ka experience kaafi smooth tha.", '
+            '"Clean setup and courteous staff during our Haircut visit."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(two_stories),
+        ) as mock_rs1, patch.object(groq_service, "_log_ai_event") as mock_log_rs1:
+            res_rs1 = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        self.assertEqual(mock_rs1.call_count, 3)
+        self.assertEqual(mock_log_rs1.call_args.args[3], "relative_story_limit")
+        self.assertIn("Mama", res_rs1[0])
+        self.assertNotIn("Friend ke saath", res_rs1[1])
+
+        # Negative 2: 2nd relative story ("Bhabhi" + "Chacha") rejected even across partial retries
+        story_attempt1 = (
+            '["Picked a Bridal Set for bhabhi and staff were very helpful.", '
+            '"Chacha ne bhi Bridal Set designs ki kaafi tareef ki yahan.", '
+            '"Warm staff and neat Bridal Set display at the store."]'
+        )
+        story_retry = '["Sister ke saath dobara Bridal Set dekhne aana accha laga."]'
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[
+                _mock_groq_response(story_attempt1),
+                _mock_groq_response(story_retry),
+                _mock_groq_response(story_retry),
+            ],
+        ) as mock_rs2, patch.object(groq_service, "_log_ai_event") as mock_log_rs2:
+            res_rs2 = await groq_service.generate_reviews(
+                business_name="Shine Store",
+                category="jewellery",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Bridal Set"],
+                plan="basic",
+            )
+        self.assertEqual(mock_rs2.call_count, 3)
+        self.assertEqual(mock_log_rs2.call_args.args[3], "relative_story_limit")
+        self.assertIn("bhabhi", res_rs2[0].lower())
+        self.assertNotIn("sister", res_rs2[1].lower())
+
+        # Positive 1: exactly 1 relative story in batch passes on 1 call
+        one_story = (
+            '["Visited with my wife for Haircut and really liked the calm setup.", '
+            '"Haircut ka finish kaafi neat tha aur staff polite raha.", '
+            '"Clean stations and smooth appointment flow for Haircut."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(one_story),
+        ) as mock_one_rs, patch.object(groq_service, "_log_ai_event"):
+            res_one_rs = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        mock_one_rs.assert_called_once()
+        self.assertEqual(len(res_one_rs), 3)
+
+        # Positive 2: neutral substrings ("moment", "user-friendly", "family-friendly") do not count as relative stories
+        neutral_words = (
+            '["Every moment during our Haircut visit felt relaxed and unhurried.", '
+            '"Booking process kaafi user-friendly tha aur Haircut neat raha.", '
+            '"Great family-friendly vibe and helpful stylists for Haircut."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(neutral_words),
+        ) as mock_neut, patch.object(groq_service, "_log_ai_event"):
+            res_neut = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        mock_neut.assert_called_once()
+        self.assertEqual(len(res_neut), 3)
+
+    async def test_fallback_slot_languages_and_system_prompt_rules(self):
+        sys_low = groq_service.SYSTEM_PROMPT.lower()
+        for snippet in ("aayi", "khatam.", "real-world", "hands-on", "max 1 review per batch"):
+            self.assertIn(snippet, sys_low)
+
+        # 5-variant fallback uses Hinglish ONLY at indices 1 and 3, English at 0, 2, 4
+        with patch.object(groq_service.client.chat.completions, "create", return_value=_mock_groq_response("[]")), \
+             patch.object(groq_service, "_log_ai_event"), \
+             patch.object(groq_service, "get_fallback_review", side_effect=lambda b, lang, idx, items=None: f"{lang}-{idx}"):
+            res5 = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="premium",
+            )
+        self.assertEqual(res5[0].split("-")[0], "english")
+        self.assertEqual(res5[1].split("-")[0], "hinglish")
+        self.assertEqual(res5[2].split("-")[0], "english")
+        self.assertEqual(res5[3].split("-")[0], "hinglish")
+        self.assertEqual(res5[4].split("-")[0], "english")
+
+        # 3-variant fallback uses Hinglish at index 1, English at 0 and 2
+        with patch.object(groq_service.client.chat.completions, "create", return_value=_mock_groq_response("[]")), \
+             patch.object(groq_service, "_log_ai_event"), \
+             patch.object(groq_service, "get_fallback_review", side_effect=lambda b, lang, idx, items=None: f"{lang}-{idx}"):
+            res3 = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        self.assertEqual(res3[0].split("-")[0], "english")
+        self.assertEqual(res3[1].split("-")[0], "hinglish")
+        self.assertEqual(res3[2].split("-")[0], "english")
+
 
 if __name__ == "__main__":
     unittest.main()
