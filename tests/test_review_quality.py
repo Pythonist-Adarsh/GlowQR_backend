@@ -1029,14 +1029,24 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
     async def test_fallback_slot_languages_and_system_prompt_rules(self):
         sys_low = groq_service.SYSTEM_PROMPT.lower()
-        for snippet in ("aayi", "khatam.", "real-world", "hands-on", "max 1 review per batch", "always end with . ! or ?"):
+        for snippet in (
+            "aayi",
+            "khatam.",
+            "real-world",
+            "hands-on",
+            "max 1 review per batch",
+            "always end with . ! or ?",
+            "some reviews short and casual, but always complete sentences",
+            "never end with a one-word sentence like khatam., bas., done. always end with . ! or ?",
+        ):
             self.assertIn(snippet, sys_low)
         self.assertNotIn("some without punctuation perfection", sys_low)
+        self.assertNotIn("some reviews slightly incomplete", sys_low)
 
         # 5-variant fallback uses Hinglish ONLY at indices 1 and 3, English at 0, 2, 4
         with patch.object(groq_service.client.chat.completions, "create", return_value=_mock_groq_response("[]")), \
              patch.object(groq_service, "_log_ai_event"), \
-             patch.object(groq_service, "get_fallback_review", side_effect=lambda b, lang, idx, items=None: f"{lang}-{idx}"):
+             patch.object(groq_service, "get_fallback_review", side_effect=lambda b, lang, idx, items=None, rating=None: f"{lang}-{idx}"):
             res5 = await groq_service.generate_reviews(
                 business_name="Glow Salon",
                 category="salon",
@@ -1054,7 +1064,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         # 3-variant fallback uses Hinglish at index 1, English at 0 and 2
         with patch.object(groq_service.client.chat.completions, "create", return_value=_mock_groq_response("[]")), \
              patch.object(groq_service, "_log_ai_event"), \
-             patch.object(groq_service, "get_fallback_review", side_effect=lambda b, lang, idx, items=None: f"{lang}-{idx}"):
+             patch.object(groq_service, "get_fallback_review", side_effect=lambda b, lang, idx, items=None, rating=None: f"{lang}-{idx}"):
             res3 = await groq_service.generate_reviews(
                 business_name="Glow Salon",
                 category="salon",
@@ -1066,6 +1076,190 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res3[0].split("-")[0], "english")
         self.assertEqual(res3[1].split("-")[0], "hinglish")
         self.assertEqual(res3[2].split("-")[0], "english")
+
+    async def test_email_service_import_and_429_wait_together_and_empty_length_finish_reason(self):
+        import io
+        from contextlib import redirect_stdout
+        from services.email_service import send_groq_rate_limit_alert
+
+        self.assertTrue(callable(send_groq_rate_limit_alert))
+
+        # 1) 429 without TOGETHER_API_KEY: wait min(parsed, 6) ONCE, log GROQ_429 action=wait, send alert on exhaustion
+        groq_service.LAST_RATE_LIMIT_ALERT_TIME = 0
+        captured_kwargs = {}
+
+        def fail_429(**kwargs):
+            captured_kwargs.update(kwargs)
+            raise RuntimeError("Error code: 429 - Rate limit reached, please try again in 12.5s.")
+
+        buf_wait = io.StringIO()
+        with redirect_stdout(buf_wait), \
+             patch.dict(os.environ, {"TOGETHER_API_KEY": ""}, clear=False), \
+             patch.object(groq_service.client.chat.completions, "create", side_effect=fail_429), \
+             patch.object(groq_service.asyncio, "sleep", return_value=None) as mock_sleep, \
+             patch.object(groq_service, "_log_ai_event"), \
+             patch("services.email_service.send_groq_rate_limit_alert") as mock_alert:
+            res_429 = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=4,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        self.assertEqual(captured_kwargs.get("max_tokens"), 1400)
+        mock_sleep.assert_called_once_with(6.0)
+        mock_alert.assert_called_once()
+        self.assertEqual(len(res_429), 3)
+        wait_logs = [ln for ln in buf_wait.getvalue().splitlines() if ln == "[DEBUG] GROQ_429 action=wait"]
+        self.assertEqual(len(wait_logs), 3)
+
+        # 2) Parsed wait < 6s uses parsed duration and stops after succeeding on attempt 2
+        calls_429_ok = 0
+
+        def fail_once_then_ok(**kwargs):
+            nonlocal calls_429_ok
+            calls_429_ok += 1
+            if calls_429_ok == 1:
+                raise RuntimeError("429 rate limit: try again in 3.2s")
+            return _mock_groq_response(
+                '["Polite staff and clean Haircut setup at this salon.", '
+                '"Haircut kaafi neat tha aur service fast rahi.", '
+                '"Clean chairs and smooth appointment flow for Haircut."]'
+            )
+
+        with patch.dict(os.environ, {"TOGETHER_API_KEY": ""}, clear=False), \
+             patch.object(groq_service.client.chat.completions, "create", side_effect=fail_once_then_ok), \
+             patch.object(groq_service.asyncio, "sleep", return_value=None) as mock_sleep_short, \
+             patch.object(groq_service, "_log_ai_event"):
+            res_recover = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        mock_sleep_short.assert_called_once_with(3.2)
+        self.assertEqual(len(res_recover), 3)
+
+        # 3) With TOGETHER_API_KEY set: fails over to Together AI and logs action=together
+        import openai as openai_mod
+
+        fake_together = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **kw: _mock_groq_response(
+                        '["Polite staff and clean Haircut setup at this salon.", '
+                        '"Haircut kaafi neat tha aur service fast rahi.", '
+                        '"Clean chairs and smooth appointment flow for Haircut."]'
+                    )
+                )
+            )
+        )
+        buf_tog = io.StringIO()
+        with redirect_stdout(buf_tog), \
+             patch.dict(os.environ, {"TOGETHER_API_KEY": "tog-test-key"}, clear=False), \
+             patch.object(groq_service.client.chat.completions, "create", side_effect=RuntimeError("429 rate limit")), \
+             patch.object(openai_mod, "OpenAI", return_value=fake_together), \
+             patch.object(groq_service.asyncio, "sleep", return_value=None) as mock_sleep_tog, \
+             patch.object(groq_service, "_log_ai_event"):
+            res_tog = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        mock_sleep_tog.assert_not_called()
+        self.assertIn("[DEBUG] GROQ_429 action=together", buf_tog.getvalue())
+        self.assertEqual(len(res_tog), 3)
+
+        # 4) Empty content with finish_reason="length" is treated as failed attempt without crashing
+        empty_len_resp = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=None), finish_reason="length")],
+            usage=None,
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=empty_len_resp,
+        ) as mock_len, patch.object(groq_service, "_log_ai_event") as mock_len_log:
+            res_len = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        self.assertEqual(mock_len.call_count, 3)
+        self.assertEqual(len(res_len), 3)
+        self.assertEqual(mock_len_log.call_args.args[2], "fallback")
+        self.assertEqual(mock_len_log.call_args.args[3], "length_limit_empty")
+
+    def test_fallback_pools_pass_all_validators_and_tiers(self):
+        food_re_nonfood = groq_service._get_food_retry_regex("salon")
+        for rating in (2, 5):
+            for lang in ("english", "hinglish"):
+                seen_no_item = set()
+                seen_with_item = set()
+                for idx in range(5):
+                    fb_no_item = groq_service.get_fallback_review(
+                        "Glow Salon", lang, idx, selected_items=None, rating=rating
+                    )
+                    fb_with_item = groq_service.get_fallback_review(
+                        "Glow Salon", lang, idx, selected_items=["Haircut", "Styling", "Spa"], rating=rating
+                    )
+                    seen_no_item.add(fb_no_item)
+                    seen_with_item.add(fb_with_item)
+
+                    for candidate in (fb_no_item, fb_with_item):
+                        low = candidate.lower()
+                        if rating <= 3:
+                            self.assertNotIn("great", low)
+                            self.assertNotIn("amazing", low)
+                            self.assertNotIn("highly recommend", low)
+                        self.assertIsNone(food_re_nonfood.search(candidate), msg=candidate)
+                        self.assertEqual(
+                            groq_service._find_invented_specific_hits(
+                                [candidate],
+                                effective_category="salon",
+                                place_word="salon",
+                                is_nonfood_cat=True,
+                                business_name="Glow Salon",
+                                category_label="",
+                                selected_items=["Haircut", "Styling", "Spa"],
+                            ),
+                            [],
+                            msg=candidate,
+                        )
+                        self.assertIsNone(groq_service._GENDERED_HINGLISH_RE.search(candidate), msg=candidate)
+                        self.assertIsNone(groq_service._FEMALE_ONLY_HINGLISH_RE.search(candidate), msg=candidate)
+                        self.assertFalse(groq_service._has_abrupt_ending(candidate), msg=candidate)
+                        self.assertIsNone(groq_service._RELATIVE_STORY_RE.search(candidate), msg=candidate)
+
+                    self.assertNotIn("haircut", fb_no_item.lower())
+                    self.assertTrue(
+                        any(w in fb_with_item.lower() for w in ("haircut", "styling", "spa")),
+                        msg=fb_with_item,
+                    )
+
+                self.assertEqual(len(seen_no_item), 5)
+                self.assertEqual(len(seen_with_item), 5)
+
+    def test_root_and_health_support_head_without_db_error(self):
+        from fastapi.testclient import TestClient
+        import models
+
+        with patch.object(models.Base.metadata, "create_all"):
+            import main
+
+        client = TestClient(main.app)
+        self.assertEqual(client.get("/").status_code, 200)
+        self.assertEqual(client.head("/").status_code, 200)
+        self.assertEqual(client.head("/health").status_code, 200)
 
 
 if __name__ == "__main__":

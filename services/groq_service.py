@@ -1,4 +1,5 @@
 from groq import Groq
+import asyncio
 import json
 import os
 import base64
@@ -38,7 +39,7 @@ def _log_ai_event(business_name: str, category: str, status: str, reason: str = 
                     current_time = time.time()
                     if current_time - LAST_AI_HEALTH_ALERT_TIME > 3600:
                         try:
-                            from backend.services.email_service import send_groq_rate_limit_alert
+                            from services.email_service import send_groq_rate_limit_alert
                             send_groq_rate_limit_alert("System", f"High AI Fallback Rate Detected: {fallback_rate*100:.1f}% ({fallbacks_last_hour}/{total_last_hour} events in last 1h)")
                             LAST_AI_HEALTH_ALERT_TIME = current_time
                         except Exception as e:
@@ -343,11 +344,11 @@ Use correct business context:
 
 👤 HUMAN BEHAVIOR SIMULATION
 Include natural human imperfections:
-- Some reviews slightly incomplete
+- Some reviews short and casual, but always complete sentences
 - Some casual tone
 - Some with casual grammar, but ALWAYS end with . ! or ?
 - Some without subject ("Really good service", "Kaafi smooth process tha")
-- NEVER end abruptly with a short 1–2 word sentence (e.g., "Khatam.", "Bas.", "Done.") and always end every review with proper terminal punctuation (., !, or ?).
+- NEVER end with a one-word sentence like Khatam., Bas., Done. Always end with . ! or ?
 
 CATEGORY-SPECIFIC LANGUAGE — HIGHEST PRIORITY RULE:
 - You will receive a place_word in every request indicating the exact business type
@@ -581,32 +582,56 @@ def _find_jewellery_soft_hits(
     )
 
 
-def get_fallback_review(business_name: str, language: str, index: int, selected_items: list = None) -> str:
+def get_fallback_review(
+    business_name: str,
+    language: str,
+    index: int,
+    selected_items: list = None,
+    rating: int = None,
+) -> str:
     name = business_name or 'this place'
-    
-    items_str = ", ".join(selected_items) if selected_items else ""
+    items_list = [str(x).strip() for x in (selected_items or []) if str(x).strip()]
+    items_str = ", ".join(items_list) if items_list else ""
 
-    item1 = selected_items[0] if selected_items and len(selected_items) > 0 else items_str
-    item2 = selected_items[1] if selected_items and len(selected_items) > 1 else items_str
-    item3 = selected_items[2] if selected_items and len(selected_items) > 2 else items_str
+    item1 = items_list[0] if len(items_list) > 0 else items_str
+    item2 = items_list[1] if len(items_list) > 1 else items_str
+    item3 = items_list[2] if len(items_list) > 2 else items_str
 
-    fallbacks = {
-        'english': [
-            f"Great experience from start to finish. {name} is worth the visit." + (f" I especially liked the {item1}." if item1 else ""),
-            f"Service was quick and everything was handled professionally. Pretty good overall." + (f" Tried the {item2} and it was great." if item2 else ""),
-            f"Decent place. Was a bit busy when we went but the smooth service made up for the wait." + (f" The {item3} really stood out." if item3 else ""),
-            f"Tried a few things and most were solid. Will probably return again." + (f" Loved the {item1}." if item1 else ""),
-            f"Nice environment. Staff were friendly, helpful, and didn't rush us." + (f" Highly recommend checking out the {item2}." if item2 else "")
-        ],
-        'hinglish': [
-            f"{name} ne genuinely surprise kar diya. Service achi thi aur price bhi reasonable." + (f" Inka {item1} zaroor try karna." if item1 else ""),
-            f"Thoda wait karna pada but experience worth it tha. Overall sab kuch acha raha." + (f" {item2} kaafi acha tha." if item2 else ""),
-            f"Sab ko yahan aake pasand aaya. Dobara zaroor aana chahenge." + (f" Specially {item3} ne dil khush kar diya." if item3 else ""),
-            f"Quality mein koi compromise nahi. Ek baar try karna chahiye." + (f" {item1} was amazing." if item1 else ""),
-            f"Ambiance acha hai, staff helpful tha. Solid experience raha." + (f" Make sure to ask for {item2}." if item2 else "")
-        ]
-    }
-    options = fallbacks.get(language.lower(), fallbacks['english'])
+    if rating is not None and rating <= 3:
+        fallbacks = {
+            'english': [
+                f"Visited {name} recently and overall things were decent." + (f" Tried {item1} during the visit." if item1 else " Staff handled basic requests adequately."),
+                f"Had an ordinary experience at {name} with fair service speed." + (f" The {item2} was reasonably good overall." if item2 else " Things went fine without major issues."),
+                f"Stopped by {name} and found the experience satisfactory overall." + (f" Included {item3} in our session." if item3 else " Staff stayed polite and attentive enough."),
+                f"Service at {name} was acceptable though there is room to improve." + (f" Picked {item1} which worked fine for us." if item1 else " Most parts of the visit were steady."),
+                f"Overall {name} offered a standard visit with helpful enough staff." + (f" Tried {item2} and the quality was okay." if item2 else " Might consider returning again later."),
+            ],
+            'hinglish': [
+                f"{name} par visit theek raha aur basic kaam bina dikkat ke ho gaya." + (f" {item1} ka experience bhi decent raha." if item1 else " Staff ka behaviour polite aur helpful tha."),
+                f"{name} mein service average rahi par staff ne dhyan se handle kiya." + (f" {item2} theek thaak aur kaam ka laga." if item2 else " Overall kaam smoothly complete raha."),
+                f"{name} ka experience normal raha aur staff ne politely baat ki." + (f" {item3} try kiya jo okay laga." if item3 else " Thoda aur better ho sakta tha overall."),
+                f"{name} par kaam bina zyada problem ke ho gaya aur staff supportive tha." + (f" {item1} average par satisfactory raha." if item1 else " General experience theek aur balanced raha."),
+                f"{name} ki service theek lagi par thodi aur speed better ho sakti hai." + (f" {item2} ke liye visit balanced raha." if item2 else " Overall decent aur fair experience raha."),
+            ],
+        }
+    else:
+        fallbacks = {
+            'english': [
+                f"Smooth experience from start to finish at {name}." + (f" Specially liked the {item1} here." if item1 else " Worth visiting again for reliable service."),
+                f"Service at {name} was prompt and everything was handled professionally." + (f" Tried the {item2} and really liked it." if item2 else " Staff stayed attentive and polite throughout."),
+                f"Welcoming setup at {name} with courteous staff who guided us well." + (f" The {item3} clearly stood out here." if item3 else " Happy with how smoothly things went."),
+                f"Clean environment and well-organized service throughout our visit to {name}." + (f" Loved choosing the {item1} this time." if item1 else " Will gladly visit this place again."),
+                f"Polite staff at {name} kept everything comfortable and unhurried." + (f" Checking out the {item2} was worthwhile." if item2 else " Solid quality and attentive care overall."),
+            ],
+            'hinglish': [
+                f"{name} par service kaafi smooth rahi aur staff behaviour bhi acha tha." + (f" {item1} ka experience sach mein pasand aaya." if item1 else " Overall visit kaafi comfortable aur positive raha."),
+                f"{name} mein staff kaafi polite aur attentive tha shuru se aakhir tak." + (f" {item2} try kiya jo kaafi badiya laga." if item2 else " Sab kuch cleanly aur smoothly complete raha."),
+                f"{name} ka setup calm aur organized laga aur guidance clear thi." + (f" {item3} ke liye yahan aana worthwhile raha." if item3 else " Dobara yahan aana zaroor pasand hoga."),
+                f"{name} par quality aur hygiene dono ache lage aur staff supportive tha." + (f" {item1} ne experience aur bhi better banaya." if item1 else " Bina kisi hassle ke kaam ho gaya."),
+                f"{name} ki service fast aur reliable rahi aur staff ne ache se guide kiya." + (f" {item2} dekh kar kaafi acha laga." if item2 else " Overall experience kaafi satisfying aur pleasant raha."),
+            ],
+        }
+    options = fallbacks.get((language or "english").lower(), fallbacks['english'])
     return options[index % len(options)]
 
 async def generate_reviews(
@@ -1012,6 +1037,7 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
     rejected_variant_count = 0
     fallback_used_count = 0
     last_reject_reason = None
+    waited_for_429 = False
 
     def _norm_review(text_val: str) -> str:
         return " ".join(text_val.lower().split())
@@ -1053,21 +1079,28 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                         {"role": "user", "content": attempt_prompt}
                     ],
                     temperature=0.95,
-                    max_tokens=2000,
+                    max_tokens=1400,
                     reasoning_effort="low",
                     timeout=15.0
                 )
-                text = response.choices[0].message.content
-                if text is None:
-                    text = ""
-                else:
-                    text = text.strip()
+                choice0 = response.choices[0] if getattr(response, "choices", None) else None
+                raw_content = getattr(getattr(choice0, "message", None), "content", None) if choice0 else None
+                text = raw_content.strip() if isinstance(raw_content, str) else ""
+                finish_reason = getattr(choice0, "finish_reason", None) if choice0 else None
                 if not text:
-                    print(f"[DEBUG] Empty text returned! Finish reason: {response.choices[0].finish_reason}, Usage: {response.usage}")
+                    print(f"[DEBUG] Empty text returned! Finish reason: {finish_reason}, Usage: {getattr(response, 'usage', None)}")
+                    last_reject_reason = last_reject_reason or (
+                        "length_limit_empty" if finish_reason == "length" else "empty_response"
+                    )
+                    continue
             except Exception as groq_err:
                 print(f"[DEBUG] Groq API Failed: {groq_err}")
+                err_str = str(groq_err)
+                is_rate_limit = ("429" in err_str) or ("rate limit" in err_str.lower()) or ("rate_limit" in err_str.lower())
                 together_key = os.environ.get("TOGETHER_API_KEY")
                 if together_key:
+                    if is_rate_limit:
+                        print("[DEBUG] GROQ_429 action=together")
                     print("[DEBUG] Failing over to Together AI...")
                     import openai
                     together_client = openai.OpenAI(
@@ -1083,8 +1116,20 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                         temperature=0.95,
                         max_tokens=1200
                     )
-                    text = response.choices[0].message.content.strip()
+                    t_choice0 = response.choices[0] if getattr(response, "choices", None) else None
+                    t_raw = getattr(getattr(t_choice0, "message", None), "content", None) if t_choice0 else None
+                    text = t_raw.strip() if isinstance(t_raw, str) else ""
+                    if not text:
+                        last_reject_reason = last_reject_reason or "empty_response"
+                        continue
                 else:
+                    if is_rate_limit:
+                        print("[DEBUG] GROQ_429 action=wait")
+                        if not waited_for_429 and attempt < max_retries - 1:
+                            m_wait = _re_mod.search(r"try again in\s+(\d+(?:\.\d+)?)\s*s", err_str, _re_mod.IGNORECASE)
+                            wait_secs = min(float(m_wait.group(1)), 6.0) if m_wait else 2.0
+                            waited_for_429 = True
+                            await asyncio.sleep(wait_secs)
                     raise groq_err
 
             import re
@@ -1196,7 +1241,7 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                     current_time = time.time()
                     if current_time - LAST_RATE_LIMIT_ALERT_TIME > 3600: # 1 hour throttle
                         try:
-                            from backend.services.email_service import send_groq_rate_limit_alert
+                            from services.email_service import send_groq_rate_limit_alert
                             send_groq_rate_limit_alert(business_name, str(e))
                             LAST_RATE_LIMIT_ALERT_TIME = current_time
                         except Exception as email_e:
@@ -1208,12 +1253,12 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
             lang = 'hinglish' if idx in (1, 3) else 'english'
             chosen_fb = None
             for offset in range(5):
-                candidate_fb = get_fallback_review(business_name, lang, idx + offset, selected_items)
+                candidate_fb = get_fallback_review(business_name, lang, idx + offset, selected_items, rating=overall_rating)
                 if _norm_review(candidate_fb) not in seen_norms:
                     chosen_fb = candidate_fb
                     break
             if chosen_fb is None:
-                chosen_fb = get_fallback_review(business_name, lang, idx, selected_items)
+                chosen_fb = get_fallback_review(business_name, lang, idx, selected_items, rating=overall_rating)
             accepted_slots[idx] = chosen_fb
             seen_norms.add(_norm_review(chosen_fb))
             fallback_used_count += 1

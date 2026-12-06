@@ -127,9 +127,13 @@ oauth.register(
     }
 )
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 async def root():
     return {"message": "Welcome to GlowQR API"}
+
+@app.head("/health")
+def health_head():
+    return {"status": "ok"}
 
 @app.get("/health")
 def health_check(db: Session = Depends(get_db)):
