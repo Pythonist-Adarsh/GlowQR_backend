@@ -812,7 +812,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mock_log_np.call_args.args[3], "abrupt_ending")
         self.assertTrue(res_np[1].endswith("."))
 
-        # Negative 2: <= 2-word final sentences ("Khatam.", "Bas.", "Done.")
+        # Negative 2: <= 1 word ("Khatam.", "Bas.", "Done.") and blocklisted <= 2 words ("That's it.", "Bas itna.")
         short_end = (
             '["Great Haircut and clean studio space. Done.", '
             '"Haircut acha raha aur staff polite tha. Bas.", '
@@ -835,10 +835,54 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mock_log_se.call_args.args[3], "abrupt_ending")
         self.assertEqual(len(res_se), 3)
 
-        # Positive 1 & 2: >= 3-word ending sentences with ".", "!", and abbreviation "Dr."
+        # Negative 3: 2-word blocklisted phrases & emoji with no terminal punctuation before it
+        blocked_2w_and_emoji_nopunct = (
+            '["Clean Haircut setup here. That\'s it.", '
+            '"Haircut acha tha yahan. Bas itna!", '
+            '"Great Haircut and friendly staff here 😊"]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(blocked_2w_and_emoji_nopunct),
+        ) as mock_b2, patch.object(groq_service, "_log_ai_event") as mock_log_b2:
+            await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        self.assertEqual(mock_b2.call_count, 3)
+        self.assertEqual(mock_log_b2.call_args.args[3], "abrupt_ending")
+
+        # Positive 1: "Highly recommended.", "Must visit!", "Zaroor aayein!" now pass
+        good_2w_endings = (
+            '["Great Haircut and polite staff here. Highly recommended.", '
+            '"Haircut kaafi neat tha aur service fast thi. Zaroor aayein!", '
+            '"Clean chairs and welcoming vibe for Haircut. Must visit!"]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=_mock_groq_response(good_2w_endings),
+        ) as mock_g2w, patch.object(groq_service, "_log_ai_event"):
+            res_g2w = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        mock_g2w.assert_called_once()
+        self.assertEqual(len(res_g2w), 3)
+
+        # Positive 2: trailing emoji after . ! ? passes, plus Dr. abbreviation
         valid_endings = (
-            '["Consulted Dr. Mehta for Checkup at this neat clinic.", '
-            '"Checkup kaafi smooth tha aur staff ne ache se guide kiya!", '
+            '["Consulted Dr. Mehta for Checkup at this neat clinic. 😊", '
+            '"Checkup kaafi smooth tha aur staff ne ache se guide kiya! 👍🏻", '
             '"Clean waiting room and helpful reception. Will return again."]'
         )
         with patch.object(
@@ -911,6 +955,34 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertIn("bhabhi", res_rs2[0].lower())
         self.assertNotIn("sister", res_rs2[1].lower())
 
+        # Negative 3: "bhai" is detected as relative story on 2nd variant (word-boundary safe)
+        bhai_stories = (
+            '["Mama suggested this salon for a neat Haircut today.", '
+            '"Mera bhai bhi Haircut ke liye yahan aaya aur pasand aaya.", '
+            '"Clean salon and polite stylists during our Haircut."]'
+        )
+        bhai_retry = '["Mera bhai bhi Haircut ke liye yahan dobara aana chahega."]'
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[
+                _mock_groq_response(bhai_stories),
+                _mock_groq_response(bhai_retry),
+                _mock_groq_response(bhai_retry),
+            ],
+        ) as mock_bhai, patch.object(groq_service, "_log_ai_event") as mock_log_bhai:
+            await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        self.assertEqual(mock_bhai.call_count, 3)
+        self.assertEqual(mock_log_bhai.call_args.args[3], "relative_story_limit")
+        self.assertIsNone(groq_service._RELATIVE_STORY_RE.search("Best salon in Mumbai for Haircut."))
+
         # Positive 1: exactly 1 relative story in batch passes on 1 call
         one_story = (
             '["Visited with my wife for Haircut and really liked the calm setup.", '
@@ -957,8 +1029,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
     async def test_fallback_slot_languages_and_system_prompt_rules(self):
         sys_low = groq_service.SYSTEM_PROMPT.lower()
-        for snippet in ("aayi", "khatam.", "real-world", "hands-on", "max 1 review per batch"):
+        for snippet in ("aayi", "khatam.", "real-world", "hands-on", "max 1 review per batch", "always end with . ! or ?"):
             self.assertIn(snippet, sys_low)
+        self.assertNotIn("some without punctuation perfection", sys_low)
 
         # 5-variant fallback uses Hinglish ONLY at indices 1 and 3, English at 0, 2, 4
         with patch.object(groq_service.client.chat.completions, "create", return_value=_mock_groq_response("[]")), \

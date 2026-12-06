@@ -345,7 +345,7 @@ Use correct business context:
 Include natural human imperfections:
 - Some reviews slightly incomplete
 - Some casual tone
-- Some without punctuation perfection
+- Some with casual grammar, but ALWAYS end with . ! or ?
 - Some without subject ("Really good service", "Kaafi smooth process tha")
 - NEVER end abruptly with a short 1–2 word sentence (e.g., "Khatam.", "Bas.", "Done.") and always end every review with proper terminal punctuation (., !, or ?).
 
@@ -401,7 +401,7 @@ _FEMALE_ONLY_HINGLISH_RE = _re_mod.compile(
 _RELATIVE_STORY_RE = _re_mod.compile(
     r"\b(?:"
     r"mama|mami|chacha|chachi|tau|tai|mausa|mausi|bua|fufa|"
-    r"bhabhi|bhaiya|behen|behna|bahen|didi|jiju|"
+    r"bhabhi|bhai|bhaiya|behen|behna|bahen|didi|jiju|"
     r"sister|brother|wife|husband|biwi|pati|"
     r"mom|mummy|maa|dad|papa|father|mother|parents|"
     r"cousin|uncle|aunt|aunty|dadi|dada|nani|nana|"
@@ -416,14 +416,25 @@ _RELATIVE_STORY_RE = _re_mod.compile(
 )
 
 
+_ABRUPT_END_WORDS = frozenset({
+    "khatam", "bas", "done", "finished", "over", "end", "enough", "that's it", "bas itna"
+})
+_TRAILING_EMOJI_WS_RE = _re_mod.compile(
+    r"[\s\U0001F1E6-\U0001F1FF\U0001F300-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u231A-\u23FF\u25AA-\u25FE\u200D\uFE00-\uFE0F]+$"
+)
+
+
 def _has_abrupt_ending(text: str) -> bool:
-    """Reject reviews missing terminal punctuation or ending with a <=2-word sentence."""
+    """Reject reviews missing terminal punctuation (before optional trailing emoji) or ending abruptly."""
     stripped = (text or "").strip()
     if not stripped:
         return True
-    if not _re_mod.search(r'[.!?…]["\')\]]*$', stripped):
+    core = _TRAILING_EMOJI_WS_RE.sub("", stripped)
+    if not core:
         return True
-    body = _re_mod.sub(r'[.!?…"\')\]]+$', '', stripped).strip()
+    if not _re_mod.search(r'[.!?…]["\')\]]*$', core):
+        return True
+    body = _re_mod.sub(r'[.!?…"\')\]]+$', '', core).strip()
     if not body:
         return True
     sentences = [
@@ -432,8 +443,14 @@ def _has_abrupt_ending(text: str) -> bool:
         if seg.strip()
     ]
     last_sentence = sentences[-1] if sentences else body
-    words = _re_mod.findall(r"[A-Za-z0-9\u0900-\u097F'-]+", last_sentence)
-    return len(words) <= 2
+    words = _re_mod.findall(r"[A-Za-z0-9\u0900-\u097F'\u2019-]+", last_sentence)
+    if len(words) <= 1:
+        return True
+    if len(words) <= 2:
+        normalized_last = " ".join(w.replace("\u2019", "'").lower() for w in words)
+        if normalized_last in _ABRUPT_END_WORDS:
+            return True
+    return False
 
 
 INVENTED_SPECIFICS_CONFIG = {
