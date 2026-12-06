@@ -1,8 +1,9 @@
 import os
+from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI, Depends, Request, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
-from sqlalchemy import text
+from sqlalchemy import text, func
 from dotenv import load_dotenv
 from authlib.integrations.starlette_client import OAuth
 from starlette.middleware.sessions import SessionMiddleware
@@ -127,9 +128,13 @@ oauth.register(
     }
 )
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 async def root():
     return {"message": "Welcome to GlowQR API"}
+
+@app.head("/health")
+def health_head():
+    return {"status": "ok"}
 
 @app.get("/health")
 def health_check(db: Session = Depends(get_db)):
@@ -147,31 +152,44 @@ async def google_login(request: Request):
 
 @app.get("/auth/google/callback")
 async def google_callback(request: Request, db: Session = Depends(get_db)):
+    frontend_url = os.getenv("FRONTEND_URL", "https://www.glowqr.com")
+    error_redirect = f"{frontend_url}/sign-in?error=oauth_failed"
     try:
         token = await oauth.google.authorize_access_token(request)
         user_info = token.get('userinfo')
         if not user_info:
-            raise HTTPException(status_code=400, detail="Failed to get user info")
-        
-        email = user_info.get('email')
+            return RedirectResponse(url=error_redirect)
+
+        raw_email = user_info.get('email')
+        if not raw_email or not str(raw_email).strip() or user_info.get("email_verified") is not True:
+            return RedirectResponse(url=error_redirect)
+
+        email = str(raw_email).strip().lower()
         google_id = user_info.get('sub')
         full_name = user_info.get('name')
 
-        user = db.query(models.User).filter(
-            (models.User.email == email) | (models.User.google_id == google_id)
-        ).first()
+        lookup_filter = func.lower(models.User.email) == email
+        if google_id:
+            lookup_filter = lookup_filter | (models.User.google_id == google_id)
+        user = db.query(models.User).filter(lookup_filter).first()
+
+        if user and not user.is_active:
+            return RedirectResponse(url=error_redirect)
 
         if not user:
+            trial_end = datetime.now(timezone.utc) + timedelta(days=3)
             user = models.User(
                 email=email,
                 google_id=google_id,
                 full_name=full_name,
-                is_active=True
+                is_active=True,
+                plan="trial",
+                trial_ends_at=trial_end
             )
             db.add(user)
             db.commit()
             db.refresh(user)
-        elif not user.google_id:
+        elif not user.google_id and google_id:
             user.google_id = google_id
             db.commit()
             db.refresh(user)
@@ -180,15 +198,13 @@ async def google_callback(request: Request, db: Session = Depends(get_db)):
         has_business = business is not None and business.is_onboarded
 
         access_token = security.create_access_token(data={"sub": user.email})
-        
-        frontend_url = os.getenv("FRONTEND_URL", "https://www.glowqr.com")
+
         return RedirectResponse(url=f"{frontend_url}/auth/google/callback?token={access_token}&onboarding_completed={str(has_business).lower()}")
 
-        
     except Exception as e:
         import traceback
         trace = traceback.format_exc()
         print(f"OAuth Error: {str(e)}\n{trace}")
-        raise HTTPException(status_code=401, detail=f"OAuth Error: {type(e).__name__} - {str(e)}")
+        return RedirectResponse(url=error_redirect)
 
 
