@@ -620,14 +620,14 @@ def get_fallback_review(
                 f"Smooth experience from start to finish at {name}." + (f" Specially liked the {item1} here." if item1 else " Worth visiting again for reliable service."),
                 f"Service at {name} was prompt and everything was handled professionally." + (f" Tried the {item2} and really liked it." if item2 else " Staff stayed attentive and polite throughout."),
                 f"Welcoming setup at {name} with courteous staff who guided us well." + (f" The {item3} clearly stood out here." if item3 else " Happy with how smoothly things went."),
-                f"Clean environment and well-organized service throughout our visit to {name}." + (f" Loved choosing the {item1} this time." if item1 else " Will gladly visit this place again."),
+                f"Well-organized and steady service throughout our visit to {name}." + (f" Loved choosing the {item1} this time." if item1 else " Will gladly visit this place again."),
                 f"Polite staff at {name} kept everything comfortable and unhurried." + (f" Checking out the {item2} was worthwhile." if item2 else " Solid quality and attentive care overall."),
             ],
             'hinglish': [
                 f"{name} par service kaafi smooth rahi aur staff behaviour bhi acha tha." + (f" {item1} ka experience sach mein pasand aaya." if item1 else " Overall visit kaafi comfortable aur positive raha."),
-                f"{name} mein staff kaafi polite aur attentive tha shuru se aakhir tak." + (f" {item2} try kiya jo kaafi badiya laga." if item2 else " Sab kuch cleanly aur smoothly complete raha."),
+                f"{name} mein staff kaafi polite aur attentive tha shuru se aakhir tak." + (f" {item2} try kiya jo kaafi badiya laga." if item2 else " Sab kuch aaram se aur smoothly complete raha."),
                 f"{name} ka setup calm aur organized laga aur guidance clear thi." + (f" {item3} ke liye yahan aana worthwhile raha." if item3 else " Dobara yahan aana zaroor pasand hoga."),
-                f"{name} par quality aur hygiene dono ache lage aur staff supportive tha." + (f" {item1} ne experience aur bhi better banaya." if item1 else " Bina kisi hassle ke kaam ho gaya."),
+                f"{name} par service aur guidance dono ache lage aur staff supportive tha." + (f" {item1} ne experience aur bhi better banaya." if item1 else " Bina kisi hassle ke kaam ho gaya."),
                 f"{name} ki service fast aur reliable rahi aur staff ne ache se guide kiya." + (f" {item2} dekh kar kaafi acha laga." if item2 else " Overall experience kaafi satisfying aur pleasant raha."),
             ],
         }
@@ -1037,7 +1037,6 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
     rejected_variant_count = 0
     fallback_used_count = 0
     last_reject_reason = None
-    waited_for_429 = False
 
     def _norm_review(text_val: str) -> str:
         return " ".join(text_val.lower().split())
@@ -1125,10 +1124,9 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                 else:
                     if is_rate_limit:
                         print("[DEBUG] GROQ_429 action=wait")
-                        if not waited_for_429 and attempt < max_retries - 1:
+                        if attempt < max_retries - 1:
                             m_wait = _re_mod.search(r"try again in\s+(\d+(?:\.\d+)?)\s*s", err_str, _re_mod.IGNORECASE)
                             wait_secs = min(float(m_wait.group(1)), 6.0) if m_wait else 2.0
-                            waited_for_429 = True
                             await asyncio.sleep(wait_secs)
                     raise groq_err
 

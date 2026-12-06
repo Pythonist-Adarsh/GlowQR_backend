@@ -1084,7 +1084,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(callable(send_groq_rate_limit_alert))
 
-        # 1) 429 without TOGETHER_API_KEY: wait min(parsed, 6) ONCE, log GROQ_429 action=wait, send alert on exhaustion
+        # 1) 429 without TOGETHER_API_KEY: wait min(parsed, 6) on every retryable 429, log GROQ_429 action=wait, send alert on exhaustion
+        from unittest.mock import call
+
         groq_service.LAST_RATE_LIMIT_ALERT_TIME = 0
         captured_kwargs = {}
 
@@ -1108,19 +1110,20 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="basic",
             )
         self.assertEqual(captured_kwargs.get("max_tokens"), 1400)
-        mock_sleep.assert_called_once_with(6.0)
+        self.assertEqual(mock_sleep.call_count, 2)
+        mock_sleep.assert_has_calls([call(6.0), call(6.0)])
         mock_alert.assert_called_once()
         self.assertEqual(len(res_429), 3)
         wait_logs = [ln for ln in buf_wait.getvalue().splitlines() if ln == "[DEBUG] GROQ_429 action=wait"]
         self.assertEqual(len(wait_logs), 3)
 
-        # 2) Parsed wait < 6s uses parsed duration and stops after succeeding on attempt 2
+        # 2) Two consecutive 429s trigger two sleeps before succeeding on attempt 3
         calls_429_ok = 0
 
-        def fail_once_then_ok(**kwargs):
+        def fail_twice_then_ok(**kwargs):
             nonlocal calls_429_ok
             calls_429_ok += 1
-            if calls_429_ok == 1:
+            if calls_429_ok <= 2:
                 raise RuntimeError("429 rate limit: try again in 3.2s")
             return _mock_groq_response(
                 '["Polite staff and clean Haircut setup at this salon.", '
@@ -1129,7 +1132,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             )
 
         with patch.dict(os.environ, {"TOGETHER_API_KEY": ""}, clear=False), \
-             patch.object(groq_service.client.chat.completions, "create", side_effect=fail_once_then_ok), \
+             patch.object(groq_service.client.chat.completions, "create", side_effect=fail_twice_then_ok), \
              patch.object(groq_service.asyncio, "sleep", return_value=None) as mock_sleep_short, \
              patch.object(groq_service, "_log_ai_event"):
             res_recover = await groq_service.generate_reviews(
@@ -1140,7 +1143,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 selected_items=["Haircut"],
                 plan="basic",
             )
-        mock_sleep_short.assert_called_once_with(3.2)
+        self.assertEqual(mock_sleep_short.call_count, 2)
+        mock_sleep_short.assert_has_calls([call(3.2), call(3.2)])
         self.assertEqual(len(res_recover), 3)
 
         # 3) With TOGETHER_API_KEY set: fails over to Together AI and logs action=together
@@ -1217,6 +1221,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
                     for candidate in (fb_no_item, fb_with_item):
                         low = candidate.lower()
+                        self.assertNotIn("hygiene", low, msg=candidate)
+                        self.assertNotIn("cleanly", low, msg=candidate)
+                        self.assertNotRegex(candidate, r"\bclean\w*\b", msg=candidate)
                         if rating <= 3:
                             self.assertNotIn("great", low)
                             self.assertNotIn("amazing", low)
