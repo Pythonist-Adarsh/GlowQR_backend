@@ -1471,6 +1471,270 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertEqual(bad_ctx.exception.status_code, 400)
 
+    async def test_model_env_vars_conditional_reasoning_effort_and_failover(self):
+        captured_di = []
+        captured_groq = []
+
+        class _FakeDI:
+            def __init__(self, handler):
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=handler))
+
+        def di_fail(**kwargs):
+            captured_di.append(kwargs)
+            raise RuntimeError("DeepInfra timeout")
+
+        def groq_ok(**kwargs):
+            captured_groq.append(kwargs)
+            return _mock_groq_response(
+                '["Booked a Haircut slot and loved the attentive team at Glow Salon.", '
+                '"Yahan Haircut karwana smooth raha aur staff ne dhyan diya.", '
+                '"Clean styling setup and timely Haircut service without rush."]'
+            )
+
+        with patch.dict(
+            os.environ,
+            {
+                "DEEPINFRA_API_KEY": "di-test-key",
+                "REVIEW_MODEL_PRIMARY": "meta-llama/Llama-3.3-70B-Instruct",
+                "REVIEW_MODEL_FALLBACK": "openai/gpt-oss-20b",
+            },
+            clear=False,
+        ), patch.object(groq_service, "_get_deepinfra_client", return_value=_FakeDI(di_fail)), \
+             patch.object(groq_service.client.chat.completions, "create", side_effect=groq_ok), \
+             patch.object(groq_service, "_log_ai_event"):
+            res = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="premium",
+            )
+
+        self.assertEqual(len(res), 3)
+        self.assertEqual(captured_di[0]["model"], "meta-llama/Llama-3.3-70B-Instruct")
+        self.assertEqual(captured_di[0]["max_tokens"], 660)
+        self.assertNotIn("reasoning_effort", captured_di[0])
+        self.assertEqual(captured_groq[0]["model"], "openai/gpt-oss-20b")
+        self.assertEqual(captured_groq[0]["reasoning_effort"], "low")
+        self.assertEqual(captured_groq[0]["max_tokens"], 660)
+
+        # Custom env overrides: gpt-oss primary gets reasoning_effort, Llama fallback does not
+        captured_di2 = []
+        captured_groq2 = []
+
+        def di_empty(**kwargs):
+            captured_di2.append(kwargs)
+            return _mock_groq_response("")
+
+        def groq_llama(**kwargs):
+            captured_groq2.append(kwargs)
+            return _mock_groq_response(
+                '["Polite staff and sharp Haircut finish during my evening visit.", '
+                '"Haircut ke liye Glow Salon kaafi badiya raha, wait kam tha.", '
+                '"Calm salon atmosphere and neat Haircut styling overall."]'
+            )
+
+        with patch.dict(
+            os.environ,
+            {
+                "DEEPINFRA_API_KEY": "di-test-key",
+                "REVIEW_MODEL_PRIMARY": "openai/gpt-oss-120b",
+                "REVIEW_MODEL_FALLBACK": "llama-3.3-70b-versatile",
+            },
+            clear=False,
+        ), patch.object(groq_service, "_get_deepinfra_client", return_value=_FakeDI(di_empty)), \
+             patch.object(groq_service.client.chat.completions, "create", side_effect=groq_llama), \
+             patch.object(groq_service, "_log_ai_event"):
+            await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="trial",
+            )
+
+        self.assertEqual(captured_di2[0]["model"], "openai/gpt-oss-120b")
+        self.assertEqual(captured_di2[0]["reasoning_effort"], "low")
+        self.assertEqual(captured_groq2[0]["model"], "llama-3.3-70b-versatile")
+        self.assertNotIn("reasoning_effort", captured_groq2[0])
+
+    async def test_jaccard_6word_grammar_local_seo_and_60_history_prune(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from sqlalchemy.pool import StaticPool
+        import models
+        import schemas
+        from routers.scan import generate_review_endpoint, get_qr_page_data, MAX_BUSINESS_REVIEW_HISTORY
+        from routers import onboarding
+
+        # 1) Direct unit tests for stopword Jaccard (>=0.45), 6-word consecutive overlap, and grammar sanity
+        a = groq_service.normalize_review_text("The Haircut styling and friendly staff at Glow Salon made everything smooth today.")
+        b_jaccard = groq_service.normalize_review_text("Friendly staff and smooth Haircut styling at Glow Salon.")
+        self.assertTrue(groq_service._is_too_similar(b_jaccard, [a]))
+
+        b_6gram = groq_service.normalize_review_text(
+            "Stopped by after work and loved the friendly staff at Glow Salon for sure."
+        )
+        c_6gram = groq_service.normalize_review_text(
+            "Always glad when friendly staff at Glow Salon for sure help with styling."
+        )
+        self.assertTrue(groq_service._is_too_similar(c_6gram, [b_6gram]))
+
+        self.assertTrue(groq_service._has_grammar_issue("Very very good Haircut experience here."))
+        self.assertTrue(groq_service._has_grammar_issue("Nice Haircut,, fast service."))
+        self.assertTrue(groq_service._has_grammar_issue("Nice Haircut (clean setup."))
+        self.assertFalse(groq_service._has_grammar_issue("Clean Haircut setup and courteous staff."))
+
+        # 2) Similarity + grammar checks reject ONLY the offending slot and regenerate just that slot
+        prompts_seen = []
+        history_item = "Calm styling chair and gentle Haircut trimming by polite salon team."
+
+        def fake_selective_regen(**kwargs):
+            prompts_seen.append(kwargs["messages"][1]["content"])
+            if len(prompts_seen) == 1:
+                return _mock_groq_response(
+                    '["Calm styling chair and gentle Haircut trimming by polite salon team.", '
+                    '"Yahan Haircut aur beard grooming kaafi neat raha aur staff helpful tha.", '
+                    '"Punctual appointment and very very neat Haircut finish."]'
+                )
+            return _mock_groq_response(
+                '["Warm greeting on arrival and clean Haircut finish in Gomti Nagar.", '
+                '"Quick Haircut check-in and steady service from the salon team."]'
+            )
+
+        with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_selective_regen), \
+             patch.object(groq_service, "_log_ai_event"):
+            dbg = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="premium",
+                city="Lucknow",
+                area_locality="Gomti Nagar",
+                business_recent_reviews=[history_item],
+                return_debug=True,
+            )
+
+        self.assertEqual(len(prompts_seen), 2)
+        self.assertIn("only 2 new replacement", prompts_seen[1].lower())
+        self.assertIn("Gomti Nagar", prompts_seen[0])
+        self.assertIn("Lucknow", prompts_seen[0])
+        self.assertIn("human tone always wins", prompts_seen[0].lower())
+        self.assertNotIn("very very", " ".join(dbg["reviews"]).lower())
+        self.assertNotIn(history_item, dbg["reviews"])
+        self.assertEqual(len(dbg["ai_generated_reviews"]), 3)
+
+        # 3) Exhausted similarity retries fall back gracefully without saving fallbacks to DB history
+        engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        models.Base.metadata.create_all(
+            bind=engine,
+            tables=[
+                models.User.__table__,
+                models.Business.__table__,
+                models.MenuItem.__table__,
+                models.QRCode.__table__,
+                models.GeneratedReviewHistory.__table__,
+            ],
+        )
+        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        db = SessionLocal()
+        try:
+            owner = models.User(email="owner@glow.com", full_name="Owner", is_active=True, plan="premium")
+            db.add(owner)
+            db.commit()
+            db.refresh(owner)
+            biz = models.Business(
+                owner_id=owner.id,
+                name="Glow Salon",
+                slug="glow-salon",
+                category="salon",
+                business_type="service",
+                city="Lucknow",
+                area_locality="Gomti Nagar",
+                ai_variant_count=5,
+            )
+            db.add(biz)
+            db.commit()
+            db.refresh(biz)
+            qr = models.QRCode(business_id=biz.id, label="Main", slug="glow-salon", is_active=True)
+            db.add(qr)
+            # Pre-seed 60 history rows to test pruning at 60
+            for idx in range(MAX_BUSINESS_REVIEW_HISTORY):
+                txt = f"Unique seed review number {idx} covering distinct aspect alpha{idx} bravo{idx}."
+                db.add(models.GeneratedReviewHistory(
+                    business_id=biz.id,
+                    normalized_text=txt,
+                    text_hash=groq_service.hash_review_text(txt),
+                ))
+            db.commit()
+
+            # get_qr_page_data clamps ai_variant_count=5 -> 3 and exposes area_locality
+            qr_info = get_qr_page_data("glow-salon", db=db)
+            self.assertEqual(qr_info["ai_variant_count"], 3)
+            self.assertEqual(qr_info["area_locality"], "Gomti Nagar")
+
+            # onboarding.step_5 clamps 5 -> 3 even for premium
+            step5_res = await onboarding.step_5(
+                theme="premium",
+                primary_color="#111111",
+                welcome_msg="Hi",
+                variants="5 variants",
+                language="English",
+                nfc_card_id=None,
+                logo=None,
+                db=db,
+                current_user=owner,
+            )
+            self.assertEqual(step5_res["ai_variant_count"], 3)
+
+            # Similarity exhaustion: Slot 1 AI passes, Slots 2 & 3 fail and use fallback; ONLY Slot 1 AI saved
+            seed_dup = "Unique seed review number 59 covering distinct aspect alpha59 bravo59."
+            calls_hist = 0
+
+            def fake_hist_partial(**kwargs):
+                nonlocal calls_hist
+                calls_hist += 1
+                if calls_hist == 1:
+                    return _mock_groq_response(
+                        '["Smooth Haircut session near Gomti Nagar with polite staff.", '
+                        '"' + seed_dup + '", '
+                        '"' + seed_dup + '"]'
+                    )
+                return _mock_groq_response('["' + seed_dup + '", "' + seed_dup + '"]')
+
+            with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_hist_partial), \
+                 patch.object(groq_service, "_log_ai_event"):
+                ep_res = await generate_review_endpoint(
+                    schemas.ReviewGenerationRequest(
+                        qr_slug="glow-salon",
+                        business_name="Glow Salon",
+                        category="salon",
+                        overall_rating=5,
+                        selected_items=["Haircut"],
+                        plan="premium",
+                    ),
+                    db=db,
+                )
+
+            self.assertEqual(len(ep_res["variants"]), 3)
+            self.assertTrue(all(v.strip() for v in ep_res["variants"]))
+            all_hist = (
+                db.query(models.GeneratedReviewHistory)
+                .filter(models.GeneratedReviewHistory.business_id == biz.id)
+                .order_by(models.GeneratedReviewHistory.id.desc())
+                .all()
+            )
+            # Total capped at 60; newest is the 1 AI review (the 2 fallbacks were NOT saved)
+            self.assertEqual(len(all_hist), MAX_BUSINESS_REVIEW_HISTORY)
+            self.assertIn("gomti nagar", all_hist[0].normalized_text)
+        finally:
+            db.close()
+            engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()

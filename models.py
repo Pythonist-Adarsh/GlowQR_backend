@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, ForeignKey, DateTime, JSON, Float, text, BigInteger
+from sqlalchemy import Column, Integer, String, Text, Boolean, ForeignKey, DateTime, JSON, Float, Index, text, BigInteger
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -429,3 +429,18 @@ class AIGenerationEvent(Base):
     status = Column(String, index=True) # 'success' or 'fallback'
     reason = Column(String, nullable=True) # e.g. 'api_error', 'json_parse_fail', 'item_validation_fail'
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class GeneratedReviewHistory(Base):
+    __tablename__ = "generated_review_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+    business_id = Column(Integer, ForeignKey("businesses.id", ondelete="CASCADE"), nullable=False)
+    normalized_text = Column(Text, nullable=False)
+    text_hash = Column(String(64), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_generated_review_history_biz_created", "business_id", "created_at"),
+        Index("ix_generated_review_history_biz_hash", "business_id", "text_hash"),
+    )

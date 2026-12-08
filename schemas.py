@@ -195,6 +195,7 @@ class ReviewGenerationRequest(BaseModel):
     variant_count: int = 3
     plan: str = "trial"
     city: Optional[str] = None
+    area_locality: Optional[str] = None
     session_id: Optional[str] = None
     is_refresh: bool = False
     previous_reviews: List[str] = []

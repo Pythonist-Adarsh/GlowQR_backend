@@ -296,9 +296,9 @@ class TestOnboardingPolishBackend(unittest.IsolatedAsyncioTestCase):
 
         # 3) Spa mentioning "ambience" passes without retry
         spa_reviews = (
-            '["Calm ambience and relaxing massage therapy session at this spa.", '
-            '"Spa ka ambience aur therapy session kaafi soothing tha.", '
-            '"Peaceful ambience and skilled therapists made our spa visit refreshing."]'
+            '["Calm ambience and relaxing massage session at this spa.", '
+            '"Yahan ka ambience aur aroma treatment kaafi soothing raha, staff polite tha.", '
+            '"Friendly therapists and refreshing wellness experience overall."]'
         )
         with patch.object(
             groq_service.client.chat.completions,

@@ -1,5 +1,6 @@
 from groq import Groq
 import asyncio
+import hashlib
 import json
 import os
 import base64
@@ -8,6 +9,11 @@ import time
 
 LAST_RATE_LIMIT_ALERT_TIME = 0
 LAST_AI_HEALTH_ALERT_TIME = 0
+DEFAULT_REVIEW_MODEL_PRIMARY = "meta-llama/Llama-3.3-70B-Instruct"
+DEFAULT_REVIEW_MODEL_FALLBACK = "openai/gpt-oss-20b"
+DEEPINFRA_BASE_URL = "https://api.deepinfra.com/v1/openai"
+SIMILARITY_JACCARD_THRESHOLD = 0.45
+SIMILARITY_NGRAM_SIZE = 6
 
 def _log_ai_event(business_name: str, category: str, status: str, reason: str = None):
     try:
@@ -51,7 +57,17 @@ def _log_ai_event(business_name: str, category: str, status: str, reason: str = 
 
 
 load_dotenv(override=True)
-client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
+_groq_api_key = os.environ.get("GROQ_API_KEY")
+client = Groq(api_key=_groq_api_key) if _groq_api_key else None
+
+
+def _supports_reasoning_effort(model_name: str) -> bool:
+    return "gpt-oss" in (model_name or "").lower()
+
+
+def _get_deepinfra_client(api_key: str):
+    import openai
+    return openai.OpenAI(api_key=api_key, base_url=DEEPINFRA_BASE_URL)
 
 CATEGORY_LANGUAGE_MAP = {
     "restaurant": {
@@ -263,10 +279,10 @@ SYSTEM_PROMPT = """You generate authentic Google reviews for real customers of a
 
 STRICT RULES:
 - BANNED OPENINGS: "Just had", "Just visited", "Recently visited", "Had a great experience at", "I recently went to", "Visited this place", "One of the best".
-- BANNED PHRASES: "go-to place", "my new favorite", "highly recommended" (max once total), "must visit", "best in [city]", "must try", "loved it", "so good", "so tasty", amazing, fantastic, outstanding, exceptional, stellar, top-notch, world-class, incredible, superb, awesome, wonderful, brilliant, excellent, perfect, fabulous, meal types ("had breakfast/lunch/dinner", "went for lunch/dinner"), seating ("indoor/outdoor seating", "sat inside/outside").
+- BANNED PHRASES: "go-to place", "my new favorite", "highly recommended" (max once total), "must visit", "best in [city]", no "best X in Y" patterns, "must try", "loved it", "so good", "so tasty", amazing, fantastic, outstanding, exceptional, stellar, top-notch, world-class, incredible, superb, awesome, wonderful, brilliant, excellent, perfect, fabulous, meal types ("had breakfast/lunch/dinner", "went for lunch/dinner"), seating ("indoor/outdoor seating", "sat inside/outside").
 
 STRUCTURE VARIATION:
-Vary each review across different angles (Experience-first, Product-first, Emotion-first, Short casual, Concise detail) — never repeat the same structure or opening word twice.
+Vary each review across different angles (Experience-first, Product-first, Emotion-first, Short casual, Concise detail) — never repeat the same opening, phrasing, or structure twice.
 
 LANGUAGE SLOTS & PURITY:
 - Always generate 3 reviews: Slot 1 = ENGLISH only; Slot 2 = HINGLISH only (Roman-script); Slot 3 = ENGLISH only.
@@ -274,9 +290,10 @@ LANGUAGE SLOTS & PURITY:
 - Hinglish slots: consistent Roman-script Hindi-English mix (not English + 1 Hindi word); no back-to-back repeated Hindi words ("thoda thoda", "kaafi kaafi", "bahut bahut"); grounded tone for non-restaurant categories (never "maza aaya" or "mast"); strictly gender-neutral (no karungi/karunga, aaungi/aaunga, chahungi/chahunga; use "dobara nahi aana hoga"); no female-only forms ("aayi", "ayi", "hui", "gayi", "khush hui", "karti hoon", "kar rahi thi").
 - BOTH styles: each review 25-35 words, max 3 short lines, one idea per review, no filler/intro/outro.
 
-WORD CONTROL & HUMAN TONE:
-- Vary opening verbs/adjectives; spread customer's selected items across reviews.
-- Business name → MAX 2 reviews; City name → MAX 1 review per batch.
+WORD CONTROL, LOCAL SEO & HUMAN TONE:
+- Write in natural, grammatically sound customer voice based ONLY on the supplied services/items and star rating (4-5 stars positive; lower stars honest and mild). Human tone always wins over keywords.
+- Business name → MAX 2 reviews. Area/locality (if supplied) → MAX 1-2 reviews; City (if supplied) → MAX 1 review per batch — NEVER put both area/locality and city in the same sentence.
+- Use 1 soft category keyword per review naturally (no keyword stuffing, no repeated exact phrase across the 3 reviews, no "best X in Y" patterns).
 - LENGTH (NON-NEGOTIABLE): each review 25-35 words, max 3 short lines, one idea per review, no filler/intro/outro.
 - Some reviews short and casual, but always complete sentences; some with casual grammar, but ALWAYS end with . ! or ?.
 - NEVER end with a one-word sentence like Khatam., Bas., Done. Always end with . ! or ?.
@@ -341,6 +358,76 @@ _ABRUPT_END_WORDS = frozenset({
 _TRAILING_EMOJI_WS_RE = _re_mod.compile(
     r"[\s\U0001F1E6-\U0001F1FF\U0001F300-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u231A-\u23FF\u25AA-\u25FE\u200D\uFE00-\uFE0F]+$"
 )
+
+
+_SIMILARITY_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "been", "being", "but", "by",
+    "for", "from", "had", "has", "have", "here", "i", "in", "is", "it", "its",
+    "my", "of", "on", "or", "our", "really", "so", "that", "the", "their",
+    "them", "there", "they", "this", "to", "very", "was", "we", "were", "with",
+    "you", "your", "place", "visit", "visited",
+    "aur", "bahut", "bhi", "ek", "hai", "hain", "hi", "hoga", "hu", "hun",
+    "ka", "kaafi", "ke", "ki", "ko", "laga", "lagi", "lagta", "me", "mein",
+    "nahi", "par", "pe", "raha", "rahi", "se", "tha", "the", "thi", "yahan",
+})
+
+
+def normalize_review_text(text: str) -> str:
+    """Lowercase alphanumeric word sequence for similarity checks and history hashing."""
+    tokens = _re_mod.findall(r"[a-z0-9'\u0900-\u097F]+", (text or "").lower())
+    return " ".join(tokens)
+
+
+def hash_review_text(normalized_text: str) -> str:
+    return hashlib.sha256((normalized_text or "").encode("utf-8")).hexdigest()
+
+
+def _is_too_similar(
+    candidate_norm: str,
+    reference_norms: list[str],
+    threshold: float = SIMILARITY_JACCARD_THRESHOLD,
+    ngram_size: int = SIMILARITY_NGRAM_SIZE,
+) -> bool:
+    """Reject exact match, any 6-word consecutive overlap, or stopword-filtered Jaccard >= threshold."""
+    if not candidate_norm:
+        return False
+    cand_words = candidate_norm.split()
+    cand_content = {w for w in cand_words if w not in _SIMILARITY_STOPWORDS}
+    cand_ngrams = (
+        {tuple(cand_words[i:i + ngram_size]) for i in range(len(cand_words) - ngram_size + 1)}
+        if len(cand_words) >= ngram_size
+        else set()
+    )
+
+    for ref_norm in reference_norms:
+        if not ref_norm:
+            continue
+        if candidate_norm == ref_norm:
+            return True
+        ref_words = ref_norm.split()
+        if cand_ngrams and len(ref_words) >= ngram_size:
+            if any(tuple(ref_words[i:i + ngram_size]) in cand_ngrams for i in range(len(ref_words) - ngram_size + 1)):
+                return True
+        ref_content = {w for w in ref_words if w not in _SIMILARITY_STOPWORDS}
+        if cand_content and ref_content:
+            union_len = len(cand_content | ref_content)
+            if union_len > 0 and (len(cand_content & ref_content) / union_len) >= threshold:
+                return True
+    return False
+
+
+def _has_grammar_issue(text: str) -> bool:
+    """Light grammar check: consecutive repeated words or broken punctuation/parentheses."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return True
+    if _re_mod.search(r"\b([a-zA-Z]{2,})\s+\1\b", stripped, _re_mod.IGNORECASE):
+        return True
+    if _re_mod.search(r"(?<!\.)\.\.(?!\.)|,,|,\s*[.!?]|[!?]\s*,", stripped):
+        return True
+    if stripped.count("(") != stripped.count(")"):
+        return True
+    return False
 
 
 def _truncate_to_last_sentence(text: str, max_words: int = 40) -> tuple[str, bool]:
@@ -588,6 +675,8 @@ async def generate_reviews(
     category_label: str = None,
     business_type: str = None,
     previous_reviews: list[str] = None,
+    area_locality: str = None,
+    business_recent_reviews: list[str] = None,
     **kwargs
 ):
     selected_items = [
@@ -601,6 +690,11 @@ async def generate_reviews(
         business_location = ""
     city_line = (f"- City: {business_location}" if business_location
                  else "- City: NOT PROVIDED - do not mention any city, town or area name in any review")
+    business_area = (area_locality or "").strip()
+    if any(t in business_area.lower() for t in _bad_city):
+        business_area = ""
+    area_line = (f"- Area/locality: {business_area}" if business_area
+                 else "- Area/locality: NOT PROVIDED - do not invent or mention any locality")
 
     import random
     import time
@@ -884,7 +978,8 @@ async def generate_reviews(
     )
     user_prompt = f"""Business: {business_name} | Category: {effective_category}{category_detail_line}
 {city_line}
-- Selected items (spread naturally, 1-2 per review, vary phrasing): {services_str}
+{area_line}
+- Selected services/items (mention at least 1 naturally in EACH review, vary phrasing): {services_str}
 - Session (do not output): {session_id} | Rating: {overall_rating}/5
 - Value perception: {value_perception if value_perception else "not specified"} (mention in max 1 review if specified)
 {rating_instruction}{_minor_imperfection_line}
@@ -900,7 +995,9 @@ SEEDS ({_timestamp}-{_rand_seed}):
 RULES:
 - Each review 25-35 words, max 3 short lines, one idea per review, no filler/intro/outro.
 - {slots_rule} (strict language purity).
-- City max 1 review; business name max 2; no duplicate starting words or structures.
+- Area/locality (if supplied) max 1-2 reviews; City (if supplied) max 1 review; NEVER both in the same sentence.
+- 1 soft category keyword per review (no stuffing, no repeated exact phrase, no "best X in Y"); human tone always wins.
+- Business name max 2; no duplicate starting words or structures.
 - Output ONLY a valid JSON array of {variant_count} strings, no markdown:
 {json_example}{prev_section}"""
 
@@ -918,7 +1015,12 @@ RULES:
         return " ".join(text_val.lower().split())
 
     accepted_slots: list = [None] * variant_count
+    ai_generated_indices: set[int] = set()
     slot_soft_hits: list[int] = [0] * variant_count
+    prev_sim_norms: list[str] = [normalize_review_text(r) for r in prev_list if normalize_review_text(r)]
+    history_sim_norms: list[str] = [
+        normalize_review_text(r) for r in (business_recent_reviews or []) if normalize_review_text(r)
+    ]
     seen_norms: set[str] = {_norm_review(r) for r in prev_list}
     attempts_used = 0
     rejected_variant_count = 0
@@ -946,6 +1048,12 @@ RULES:
             + f"\nOutput ONLY a valid JSON array of exactly {missing_n} string(s)."
         )
 
+    def _extract_choice_content(resp_obj):
+        c0 = resp_obj.choices[0] if getattr(resp_obj, "choices", None) else None
+        raw = getattr(getattr(c0, "message", None), "content", None) if c0 else None
+        f_reason = getattr(c0, "finish_reason", None) if c0 else None
+        return (raw.strip() if isinstance(raw, str) else ""), f_reason
+
     for attempt in range(max_retries):
         missing_indices = [i for i, v in enumerate(accepted_slots) if v is None]
         if not missing_indices:
@@ -953,67 +1061,92 @@ RULES:
         attempts_used += 1
         attempt_prompt = _build_attempt_prompt(attempt)
         request_max_tokens = 660
+        primary_model = (os.environ.get("REVIEW_MODEL_PRIMARY") or DEFAULT_REVIEW_MODEL_PRIMARY).strip()
+        fallback_model = (os.environ.get("REVIEW_MODEL_FALLBACK") or DEFAULT_REVIEW_MODEL_FALLBACK).strip()
+        deepinfra_key = (os.environ.get("DEEPINFRA_API_KEY") or "").strip()
+        messages_payload = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": attempt_prompt},
+        ]
         try:
             text = ""
-            try:
-                response = client.chat.completions.create(
-                    model="openai/gpt-oss-20b",
-                    messages=[
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": attempt_prompt}
-                    ],
-                    temperature=0.95,
-                    max_tokens=request_max_tokens,
-                    reasoning_effort="low",
-                    timeout=15.0
-                )
-                choice0 = response.choices[0] if getattr(response, "choices", None) else None
-                raw_content = getattr(getattr(choice0, "message", None), "content", None) if choice0 else None
-                text = raw_content.strip() if isinstance(raw_content, str) else ""
-                finish_reason = getattr(choice0, "finish_reason", None) if choice0 else None
-                if not text:
-                    print(f"[DEBUG] Empty text returned! Finish reason: {finish_reason}, Usage: {getattr(response, 'usage', None)}")
-                    last_reject_reason = last_reject_reason or (
-                        "length_limit_empty" if finish_reason == "length" else "empty_response"
-                    )
-                    continue
-            except Exception as groq_err:
-                print(f"[DEBUG] Groq API Failed: {groq_err}")
-                err_str = str(groq_err)
-                is_rate_limit = ("429" in err_str) or ("rate limit" in err_str.lower()) or ("rate_limit" in err_str.lower())
-                together_key = os.environ.get("TOGETHER_API_KEY")
-                if together_key:
-                    if is_rate_limit:
-                        print("[DEBUG] GROQ_429 action=together")
-                    print("[DEBUG] Failing over to Together AI...")
-                    import openai
-                    together_client = openai.OpenAI(
-                        api_key=together_key,
-                        base_url="https://api.together.xyz/v1",
-                    )
-                    response = together_client.chat.completions.create(
-                        model="meta-llama/Llama-3.3-70B-Instruct-Turbo",
-                        messages=[
-                            {"role": "system", "content": SYSTEM_PROMPT},
-                            {"role": "user", "content": attempt_prompt}
-                        ],
-                        temperature=0.95,
-                        max_tokens=request_max_tokens
-                    )
-                    t_choice0 = response.choices[0] if getattr(response, "choices", None) else None
-                    t_raw = getattr(getattr(t_choice0, "message", None), "content", None) if t_choice0 else None
-                    text = t_raw.strip() if isinstance(t_raw, str) else ""
+            finish_reason = None
+            primary_succeeded = False
+
+            if deepinfra_key:
+                try:
+                    di_client = _get_deepinfra_client(deepinfra_key)
+                    di_kwargs = {
+                        "model": primary_model,
+                        "messages": messages_payload,
+                        "temperature": 0.95,
+                        "max_tokens": request_max_tokens,
+                        "timeout": 15.0,
+                    }
+                    if _supports_reasoning_effort(primary_model):
+                        di_kwargs["reasoning_effort"] = "low"
+                    di_resp = di_client.chat.completions.create(**di_kwargs)
+                    text, finish_reason = _extract_choice_content(di_resp)
+                    if text:
+                        primary_succeeded = True
+                    else:
+                        print(f"[DEBUG] Primary model returned empty text (finish_reason={finish_reason}); failing over to {fallback_model}")
+                except Exception as primary_err:
+                    print(f"[DEBUG] Primary model failed ({primary_model}): {primary_err}; failing over to {fallback_model}")
+
+            if not primary_succeeded:
+                try:
+                    if client is None:
+                        raise RuntimeError("GROQ_API_KEY is not configured")
+                    fb_kwargs = {
+                        "model": fallback_model,
+                        "messages": messages_payload,
+                        "temperature": 0.95,
+                        "max_tokens": request_max_tokens,
+                        "timeout": 15.0,
+                    }
+                    if _supports_reasoning_effort(fallback_model):
+                        fb_kwargs["reasoning_effort"] = "low"
+                    response = client.chat.completions.create(**fb_kwargs)
+                    text, finish_reason = _extract_choice_content(response)
                     if not text:
-                        last_reject_reason = last_reject_reason or "empty_response"
+                        print(f"[DEBUG] Empty text returned! Finish reason: {finish_reason}, Usage: {getattr(response, 'usage', None)}")
+                        last_reject_reason = last_reject_reason or (
+                            "length_limit_empty" if finish_reason == "length" else "empty_response"
+                        )
                         continue
-                else:
-                    if is_rate_limit:
-                        print("[DEBUG] GROQ_429 action=wait")
-                        if attempt < max_retries - 1:
-                            m_wait = _re_mod.search(r"try again in\s+(\d+(?:\.\d+)?)\s*s", err_str, _re_mod.IGNORECASE)
-                            wait_secs = min(float(m_wait.group(1)), 6.0) if m_wait else 2.0
-                            await asyncio.sleep(wait_secs)
-                    raise groq_err
+                except Exception as groq_err:
+                    print(f"[DEBUG] Groq API Failed: {groq_err}")
+                    err_str = str(groq_err)
+                    is_rate_limit = ("429" in err_str) or ("rate limit" in err_str.lower()) or ("rate_limit" in err_str.lower())
+                    together_key = os.environ.get("TOGETHER_API_KEY")
+                    if together_key:
+                        if is_rate_limit:
+                            print("[DEBUG] GROQ_429 action=together")
+                        print("[DEBUG] Failing over to Together AI...")
+                        import openai
+                        together_client = openai.OpenAI(
+                            api_key=together_key,
+                            base_url="https://api.together.xyz/v1",
+                        )
+                        response = together_client.chat.completions.create(
+                            model="meta-llama/Llama-3.3-70B-Instruct-Turbo",
+                            messages=messages_payload,
+                            temperature=0.95,
+                            max_tokens=request_max_tokens,
+                        )
+                        text, _ = _extract_choice_content(response)
+                        if not text:
+                            last_reject_reason = last_reject_reason or "empty_response"
+                            continue
+                    else:
+                        if is_rate_limit:
+                            print("[DEBUG] GROQ_429 action=wait")
+                            if attempt < max_retries - 1:
+                                m_wait = _re_mod.search(r"try again in\s+(\d+(?:\.\d+)?)\s*s", err_str, _re_mod.IGNORECASE)
+                                wait_secs = min(float(m_wait.group(1)), 6.0) if m_wait else 2.0
+                                await asyncio.sleep(wait_secs)
+                        raise groq_err
 
             import re
             match = re.search(r'\[.*\]', text, re.DOTALL)
@@ -1061,6 +1194,8 @@ RULES:
                     return None, None, "exceeds_word_limit"
                 if _has_abrupt_ending(fixed_text):
                     return None, None, "abrupt_ending"
+                if _has_grammar_issue(fixed_text):
+                    return None, None, "grammar_sanity_failed"
                 if _RELATIVE_STORY_RE.search(fixed_text) and any(
                     _RELATIVE_STORY_RE.search(v) for v in accepted_slots if v is not None
                 ):
@@ -1068,6 +1203,10 @@ RULES:
                 cand_norm = _norm_review(fixed_text)
                 if cand_norm in seen_norms:
                     return None, None, "duplicate_variant"
+                cand_sim_norm = normalize_review_text(fixed_text)
+                batch_sim_norms = [normalize_review_text(v) for v in accepted_slots if v is not None]
+                if _is_too_similar(cand_sim_norm, batch_sim_norms + prev_sim_norms + history_sim_norms):
+                    return None, None, "too_similar"
                 return fixed_text, cand_norm, None
 
             def _accept_into_slot(slot_idx: int, fixed_text: str, cand_norm: str) -> None:
@@ -1084,6 +1223,7 @@ RULES:
                     print(f"[DEBUG] JEWELLERY_SOFT_HIT category={category} count={len(soft_terms)}")
                 slot_soft_hits[slot_idx] = len(soft_terms)
                 accepted_slots[slot_idx] = fixed_text
+                ai_generated_indices.add(slot_idx)
                 seen_norms.add(cand_norm)
 
             for slot_idx, candidate in zip(missing_indices, cleaned):
@@ -1115,6 +1255,7 @@ RULES:
                 if accepted_slots[last_idx] is not None:
                     seen_norms.discard(_norm_review(accepted_slots[last_idx]))
                     accepted_slots[last_idx] = None
+                    ai_generated_indices.discard(last_idx)
                     slot_soft_hits[last_idx] = 0
                     rejected_variant_count += 1
                     last_reject_reason = "missing_selected_item"
@@ -1175,6 +1316,7 @@ RULES:
     if return_debug:
         return {
             "reviews": final_reviews,
+            "ai_generated_reviews": [rev for idx, rev in enumerate(final_reviews) if idx in ai_generated_indices],
             "place_word": _place,
             "avoid_words": avoid_str.split(", ") if avoid_str else [],
             "storyteller_context": _r2_context,

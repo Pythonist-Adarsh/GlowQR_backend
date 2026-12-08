@@ -248,14 +248,13 @@ async def step_5(
         else:
             animation_style = 'minimal_fade'
         
-    ai_variant_count = 5 if current_user.plan in ['trial', 'premium'] else 3
+    ai_variant_count = 3
     if variants:
         try:
-            ai_variant_count = int(variants.split()[0])
+            ai_variant_count = min(int(variants.split()[0]), 3)
         except:
             pass
-    if current_user.plan == 'basic':
-        ai_variant_count = min(ai_variant_count, 3)
+    ai_variant_count = min(max(ai_variant_count, 1), 3)
         
     db_language = language.lower()
     if db_language not in ["english", "hindi", "hinglish"]:
