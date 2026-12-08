@@ -65,6 +65,16 @@ def _supports_reasoning_effort(model_name: str) -> bool:
     return "gpt-oss" in (model_name or "").lower()
 
 
+def _resolve_review_temperature(model_name: str) -> float:
+    raw = (os.environ.get("REVIEW_TEMPERATURE") or "").strip()
+    if raw:
+        try:
+            return float(raw)
+        except ValueError:
+            pass
+    return 0.95 if _supports_reasoning_effort(model_name) else 0.85
+
+
 def _get_deepinfra_client(api_key: str):
     import openai
     return openai.OpenAI(api_key=api_key, base_url=DEEPINFRA_BASE_URL)
@@ -292,7 +302,8 @@ LANGUAGE SLOTS & PURITY:
 
 WORD CONTROL, LOCAL SEO & HUMAN TONE:
 - Write in natural, grammatically sound customer voice based ONLY on the supplied services/items and star rating (4-5 stars positive; lower stars honest and mild). Human tone always wins over keywords.
-- Business name → MAX 2 reviews. Area/locality (if supplied) → MAX 1-2 reviews; City (if supplied) → MAX 1 review per batch — NEVER put both area/locality and city in the same sentence.
+- Business name → MAX 2 reviews.
+- Location rule: Follow the prompt's Location rule strictly. When location IS provided, EXACTLY 1 of the 3 reviews mentions the area/locality OR the city (never both in the same sentence), and the other 2 reviews contain no location at all. When told not to mention location, include ZERO locality or city names. Never invent a locality.
 - Use 1 soft category keyword per review naturally (no keyword stuffing, no repeated exact phrase across the 3 reviews, no "best X in Y" patterns).
 - LENGTH (NON-NEGOTIABLE): each review 25-35 words, max 3 short lines, one idea per review, no filler/intro/outro.
 - Some reviews short and casual, but always complete sentences; some with casual grammar, but ALWAYS end with . ! or ?.
@@ -680,6 +691,7 @@ async def generate_reviews(
     previous_reviews: list[str] = None,
     area_locality: str = None,
     business_recent_reviews: list[str] = None,
+    allow_location_mention: bool = True,
     **kwargs
 ):
     selected_items = [
@@ -691,13 +703,24 @@ async def generate_reviews(
     business_location = (city or "").strip()
     if any(t in business_location.lower() for t in _bad_city):
         business_location = ""
-    city_line = (f"- City: {business_location}" if business_location
-                 else "- City: NOT PROVIDED - do not mention any city, town or area name in any review")
     business_area = (area_locality or "").strip()
     if any(t in business_area.lower() for t in _bad_city):
         business_area = ""
-    area_line = (f"- Area/locality: {business_area}" if business_area
-                 else "- Area/locality: NOT PROVIDED - do not invent or mention any locality")
+
+    location_lines = []
+    if allow_location_mention:
+        if business_location:
+            location_lines.append(f"- City: {business_location}")
+        if business_area:
+            location_lines.append(f"- Area/locality: {business_area}")
+    location_block = ("\n" + "\n".join(location_lines)) if location_lines else ""
+    if allow_location_mention and location_lines:
+        location_rule_text = (
+            "Location rule: Exactly 1 of the 3 reviews mentions the area/locality OR the city "
+            "(never both in the same sentence); the other 2 reviews contain no location at all. Never invent a locality."
+        )
+    else:
+        location_rule_text = "Do not mention any locality or city name in any review."
 
     import random
     import time
@@ -979,9 +1002,7 @@ async def generate_reviews(
         if prev_list
         else ""
     )
-    user_prompt = f"""Business: {business_name} | Category: {effective_category}{category_detail_line}
-{city_line}
-{area_line}
+    user_prompt = f"""Business: {business_name} | Category: {effective_category}{category_detail_line}{location_block}
 - Selected services/items (mention at least 1 naturally in EACH review, vary phrasing): {services_str}
 - Session (do not output): {session_id} | Rating: {overall_rating}/5
 - Value perception: {value_perception if value_perception else "not specified"} (mention in max 1 review if specified)
@@ -998,7 +1019,7 @@ SEEDS ({_timestamp}-{_rand_seed}):
 RULES:
 - Each review 25-35 words, max 3 short lines, one idea per review, no filler/intro/outro.
 - {slots_rule} (strict language purity).
-- Area/locality (if supplied) max 1-2 reviews; City (if supplied) max 1 review; NEVER both in the same sentence.
+- {location_rule_text}
 - 1 soft category keyword per review (no stuffing, no repeated exact phrase, no "best X in Y"); human tone always wins.
 - Business name max 2; no duplicate starting words or structures.
 - Output ONLY a valid JSON array of {variant_count} strings, no markdown:
@@ -1084,13 +1105,13 @@ RULES:
                     di_kwargs = {
                         "model": primary_model,
                         "messages": messages_payload,
-                        "temperature": 0.95,
+                        "temperature": _resolve_review_temperature(primary_model),
                         "max_tokens": request_max_tokens,
                         "timeout": 15.0,
                     }
                     if _supports_reasoning_effort(primary_model):
                         di_kwargs["reasoning_effort"] = "low"
-                    di_resp = di_client.chat.completions.create(**di_kwargs)
+                    di_resp = await asyncio.to_thread(di_client.chat.completions.create, **di_kwargs)
                     text, finish_reason = _extract_choice_content(di_resp)
                     if text:
                         primary_succeeded = True
@@ -1108,13 +1129,13 @@ RULES:
                     fb_kwargs = {
                         "model": fallback_model,
                         "messages": messages_payload,
-                        "temperature": 0.95,
+                        "temperature": _resolve_review_temperature(fallback_model),
                         "max_tokens": request_max_tokens,
                         "timeout": 15.0,
                     }
                     if _supports_reasoning_effort(fallback_model):
                         fb_kwargs["reasoning_effort"] = "low"
-                    response = client.chat.completions.create(**fb_kwargs)
+                    response = await asyncio.to_thread(client.chat.completions.create, **fb_kwargs)
                     text, finish_reason = _extract_choice_content(response)
                     if not text:
                         print(f"[DEBUG] Empty text returned! Finish reason: {finish_reason}, Usage: {getattr(response, 'usage', None)}")
@@ -1136,10 +1157,12 @@ RULES:
                             api_key=together_key,
                             base_url="https://api.together.xyz/v1",
                         )
-                        response = together_client.chat.completions.create(
-                            model="meta-llama/Llama-3.3-70B-Instruct-Turbo",
+                        together_model = "meta-llama/Llama-3.3-70B-Instruct-Turbo"
+                        response = await asyncio.to_thread(
+                            together_client.chat.completions.create,
+                            model=together_model,
                             messages=messages_payload,
-                            temperature=0.95,
+                            temperature=_resolve_review_temperature(together_model),
                             max_tokens=request_max_tokens,
                         )
                         text, _ = _extract_choice_content(response)
@@ -1351,6 +1374,7 @@ RULES:
             "attempt_reject_reasons": list(attempt_reject_entries),
             "fallback_used_count": fallback_used_count,
             "event_reason": event_reason,
+            "location_mention": allow_location_mention,
             "place_word": _place,
             "avoid_words": avoid_str.split(", ") if avoid_str else [],
             "storyteller_context": _r2_context,
@@ -1379,7 +1403,8 @@ Return ONLY JSON array (3-5 insights). Structure:
 [{{"severity":"red|yellow|green","area":"string","problem":"string","evidence":"string","action":"string"}}]"""
 
     try:
-        response = client.chat.completions.create(
+        response = await asyncio.to_thread(
+            client.chat.completions.create,
             model="openai/gpt-oss-20b",
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3,
@@ -1483,7 +1508,8 @@ Rules: ONLY JSON, no code blocks, clean item names, keep currency symbols."""
                 ]
                 
                 try:
-                    response = client.chat.completions.create(
+                    response = await asyncio.to_thread(
+                        client.chat.completions.create,
                         model="qwen/qwen3.8-27b",
                         messages=messages_payload,
                         temperature=0.1,

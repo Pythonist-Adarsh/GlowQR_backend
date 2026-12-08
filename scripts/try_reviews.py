@@ -69,7 +69,9 @@ def _detect_slot_language(text: str, slot_index: int) -> str:
 async def main() -> None:
     deepinfra_key = (os.environ.get("DEEPINFRA_API_KEY") or "").strip()
     if not deepinfra_key:
-        raise SystemExit("DEEPINFRA_API_KEY is missing in environment/.env")
+        raise SystemExit(
+            "Error: DEEPINFRA_API_KEY is missing. Add DEEPINFRA_API_KEY=... to .env (loaded via python-dotenv) or export it before running."
+        )
 
     primary_model = (os.environ.get("REVIEW_MODEL_PRIMARY") or groq_service.DEFAULT_REVIEW_MODEL_PRIMARY).strip()
     fallback_model = (os.environ.get("REVIEW_MODEL_FALLBACK") or groq_service.DEFAULT_REVIEW_MODEL_FALLBACK).strip()

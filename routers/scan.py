@@ -2,6 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, BackgroundTasks
 from sqlalchemy.orm import Session
 from database import get_db
 import models, schemas
+import os
+import random
 import secrets
 import hashlib
 from datetime import datetime, timezone, timedelta
@@ -132,6 +134,84 @@ def record_scan(record: schemas.ScanRecordCreate, request: Request, db: Session 
 
 MAX_REFRESHES_PER_SESSION = 3
 MAX_BUSINESS_REVIEW_HISTORY = 60
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
+DEFAULT_LOCATION_MENTIONS_PER_DAY = 2
+DEFAULT_LOCATION_MENTION_PROBABILITY = 0.3
+
+
+def _get_location_mentions_per_day() -> int:
+    raw = (os.getenv("LOCATION_MENTIONS_PER_DAY") or "").strip()
+    if raw:
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            pass
+    return DEFAULT_LOCATION_MENTIONS_PER_DAY
+
+
+def _get_location_mention_probability() -> float:
+    raw = (os.getenv("LOCATION_MENTION_PROBABILITY") or "").strip()
+    if raw:
+        try:
+            return min(1.0, max(0.0, float(raw)))
+        except ValueError:
+            pass
+    return DEFAULT_LOCATION_MENTION_PROBABILITY
+
+
+def _now_ist() -> datetime:
+    return datetime.now(IST_TZ)
+
+
+def _scan_is_on_ist_date(scanned_at, target_ist_date) -> bool:
+    if not isinstance(scanned_at, datetime):
+        return False
+    dt = scanned_at if scanned_at.tzinfo is not None else scanned_at.replace(tzinfo=timezone.utc)
+    return dt.astimezone(IST_TZ).date() == target_ist_date
+
+
+def _decide_location_mention_for_session(db: Session, scan, business_id) -> bool:
+    """Decide once per scan session whether location mention is allowed under today's IST budget."""
+    if scan is not None:
+        logs = dict(getattr(scan, "step_logs", None) or {})
+        existing = logs.get("location_mention")
+        if isinstance(existing, bool):
+            return existing
+
+    mentions_per_day = _get_location_mentions_per_day()
+    probability = _get_location_mention_probability()
+
+    used_today = 0
+    if business_id is not None and mentions_per_day > 0:
+        now_ist = _now_ist()
+        today_ist_date = now_ist.date()
+        ist_day_start_utc = now_ist.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+        # Prefilter with a 12h buffer in SQL, then match exact IST calendar day & JSON flag in Python.
+        query_cutoff = ist_day_start_utc - timedelta(hours=12)
+        recent_scans = (
+            db.query(models.ScanEvent)
+            .filter(
+                models.ScanEvent.business_id == business_id,
+                models.ScanEvent.scanned_at >= query_cutoff,
+            )
+            .all()
+        )
+        for row in recent_scans:
+            if not _scan_is_on_ist_date(getattr(row, "scanned_at", None), today_ist_date):
+                continue
+            row_logs = getattr(row, "step_logs", None)
+            if isinstance(row_logs, dict) and row_logs.get("location_mention") is True:
+                used_today += 1
+
+    allowed = (random.random() < probability) if used_today < mentions_per_day else False
+
+    if scan is not None:
+        updated_logs = dict(getattr(scan, "step_logs", None) or {})
+        updated_logs["location_mention"] = allowed
+        scan.step_logs = updated_logs
+        db.commit()
+
+    return allowed
 
 
 @router.post("/api/scan/generate-review")
@@ -187,6 +267,8 @@ async def generate_review_endpoint(req: schemas.ReviewGenerationRequest, db: Ses
     effective_category = req.category or (getattr(business, "category", None) if business else "") or ""
     effective_label = req.category_label or (getattr(business, "category_label", None) if business else None)
     effective_btype = req.business_type or (getattr(business, "business_type", None) if business else None)
+    budget_business_id = business_id if business_id is not None else getattr(scan, "business_id", None)
+    allow_location_mention = _decide_location_mention_for_session(db, scan, budget_business_id)
 
     gen_result = await generate_reviews(
         business_name=req.business_name,
@@ -202,6 +284,7 @@ async def generate_review_endpoint(req: schemas.ReviewGenerationRequest, db: Ses
         previous_reviews=req.previous_reviews if req.is_refresh else None,
         area_locality=effective_area,
         business_recent_reviews=business_recent_reviews,
+        allow_location_mention=allow_location_mention,
     )
 
     if isinstance(gen_result, dict):

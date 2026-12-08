@@ -1524,9 +1524,11 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(res), 3)
         self.assertEqual(captured_di[0]["model"], "meta-llama/Llama-3.3-70B-Instruct")
         self.assertEqual(captured_di[0]["max_tokens"], 660)
+        self.assertEqual(captured_di[0]["temperature"], 0.85)
         self.assertNotIn("reasoning_effort", captured_di[0])
         self.assertEqual(captured_groq[0]["model"], "openai/gpt-oss-20b")
         self.assertEqual(captured_groq[0]["reasoning_effort"], "low")
+        self.assertEqual(captured_groq[0]["temperature"], 0.95)
         self.assertEqual(captured_groq[0]["max_tokens"], 660)
 
         # Custom env overrides: gpt-oss primary gets reasoning_effort, Llama fallback does not
@@ -1567,11 +1569,44 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(captured_di2[0]["model"], "openai/gpt-oss-120b")
         self.assertEqual(captured_di2[0]["reasoning_effort"], "low")
+        self.assertEqual(captured_di2[0]["temperature"], 0.95)
         self.assertEqual(captured_groq2[0]["model"], "llama-3.3-70b-versatile")
+        self.assertEqual(captured_groq2[0]["temperature"], 0.85)
         self.assertNotIn("reasoning_effort", captured_groq2[0])
 
+        # REVIEW_TEMPERATURE env var overrides model defaults for both gpt-oss and non-gpt-oss models
+        captured_temp_override = []
+
+        def di_temp(**kwargs):
+            captured_temp_override.append(kwargs)
+            return _mock_groq_response(
+                '["Warm greeting on arrival and tidy Haircut finish at Glow Salon.", '
+                '"Yahan Haircut kaafi smooth raha aur staff ne dhyan diya.", '
+                '"Clean styling chair and prompt Haircut service overall."]'
+            )
+
+        with patch.dict(
+            os.environ,
+            {
+                "DEEPINFRA_API_KEY": "di-test-key",
+                "REVIEW_MODEL_PRIMARY": "meta-llama/Llama-3.3-70B-Instruct",
+                "REVIEW_TEMPERATURE": "0.72",
+            },
+            clear=False,
+        ), patch.object(groq_service, "_get_deepinfra_client", return_value=_FakeDI(di_temp)), \
+             patch.object(groq_service, "_log_ai_event"):
+            await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        self.assertEqual(captured_temp_override[0]["temperature"], 0.72)
+
     async def test_jaccard_6word_grammar_local_seo_and_60_history_prune(self):
-        from sqlalchemy import create_engine
+        from sqlalchemy import create_engine, text
         from sqlalchemy.orm import sessionmaker
         from sqlalchemy.pool import StaticPool
         import models
@@ -1666,6 +1701,18 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 models.GeneratedReviewHistory.__table__,
             ],
         )
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE TABLE IF NOT EXISTS scan_events ("
+                "id INTEGER PRIMARY KEY, qr_code_id INTEGER, business_id INTEGER, session_id TEXT, "
+                "stage TEXT, qr_slug TEXT, step_logs JSON, redirected_to_google BOOLEAN, "
+                "time_spent_seconds INTEGER, overall_rating INTEGER, food_rating INTEGER, "
+                "service_rating INTEGER, atmosphere_rating INTEGER, selected_items TEXT, "
+                "meal_type TEXT, price_range TEXT, seating_type TEXT, wait_time TEXT, "
+                "review_variant INTEGER, review_text TEXT, language TEXT, was_negative BOOLEAN, "
+                "device_type TEXT, user_agent TEXT, review_language TEXT, ip_hash TEXT, "
+                "hour_of_day INTEGER, day_of_week INTEGER, scanned_at DATETIME, updated_at DATETIME)"
+            ))
         SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
         db = SessionLocal()
         try:
@@ -1777,7 +1824,14 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         def fake_query(model):
             q = MagicMock()
-            q.filter.return_value.first.return_value = stub_qr if getattr(model, "__name__", "") == "QRCode" else stub_biz
+            name = getattr(model, "__name__", "")
+            if name == "QRCode":
+                q.filter.return_value.first.return_value = stub_qr
+            elif name == "ScanEvent":
+                q.filter.return_value.first.return_value = None
+                q.filter.return_value.all.return_value = []
+            else:
+                q.filter.return_value.first.return_value = stub_biz
             q.filter.return_value.order_by.return_value.limit.return_value.all.return_value = []
             q.filter.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
             return q
@@ -1802,6 +1856,291 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(res["variants"]), 3)
         self.assertEqual(mock_gen.call_args.kwargs["area_locality"], "Hazratganj")
         self.assertEqual(mock_gen.call_args.kwargs["city"], "Lucknow")
+
+    async def test_asyncio_to_thread_wraps_deepinfra_groq_and_together(self):
+        import asyncio
+        import openai as openai_mod
+
+        to_thread_targets = []
+        orig_to_thread = asyncio.to_thread
+
+        async def spy_to_thread(fn, /, *args, **kwargs):
+            to_thread_targets.append(fn)
+            return await orig_to_thread(fn, *args, **kwargs)
+
+        class _FakeDI:
+            def __init__(self, handler):
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=handler))
+
+        ok_payload = _mock_groq_response(
+            '["Timely Haircut session and polite stylists throughout the visit.", '
+            '"Yahan Haircut kaafi badiya raha aur service fast thi.", '
+            '"Clean chairs and steady Haircut grooming without delay."]'
+        )
+        di_sync_mock = unittest.mock.MagicMock(side_effect=RuntimeError("di down"))
+        di_sync_ok = unittest.mock.MagicMock(return_value=ok_payload)
+        groq_429_mock = unittest.mock.MagicMock(side_effect=RuntimeError("429 rate limit"))
+        together_ok_mock = unittest.mock.MagicMock(return_value=ok_payload)
+        fake_together = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=together_ok_mock)))
+
+        # 1) DeepInfra succeeds via asyncio.to_thread
+        with patch.dict(os.environ, {"DEEPINFRA_API_KEY": "di-test-key"}, clear=False), \
+             patch.object(groq_service, "_get_deepinfra_client", return_value=_FakeDI(di_sync_ok)), \
+             patch.object(groq_service.asyncio, "to_thread", side_effect=spy_to_thread), \
+             patch.object(groq_service, "_log_ai_event"):
+            await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        self.assertIn(di_sync_ok, to_thread_targets)
+
+        # 2) DeepInfra -> Groq -> Together failover all execute via asyncio.to_thread
+        to_thread_targets.clear()
+        with patch.dict(
+            os.environ,
+            {"DEEPINFRA_API_KEY": "di-test-key", "TOGETHER_API_KEY": "tog-test-key"},
+            clear=False,
+        ), patch.object(groq_service, "_get_deepinfra_client", return_value=_FakeDI(di_sync_mock)), \
+             patch.object(groq_service.client.chat.completions, "create", new=groq_429_mock), \
+             patch.object(openai_mod, "OpenAI", return_value=fake_together), \
+             patch.object(groq_service.asyncio, "to_thread", side_effect=spy_to_thread), \
+             patch.object(groq_service, "_log_ai_event"):
+            res = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+        self.assertEqual(len(res), 3)
+        self.assertIs(to_thread_targets[0], di_sync_mock)
+        self.assertIs(to_thread_targets[1], groq_429_mock)
+        self.assertIs(to_thread_targets[2], together_ok_mock)
+
+    async def test_location_mention_ist_budget_probability_and_prompt_rules(self):
+        from datetime import datetime, timezone
+        from sqlalchemy import create_engine, text
+        from sqlalchemy.orm import sessionmaker
+        from sqlalchemy.pool import StaticPool
+        import models
+        import schemas
+        from routers.scan import generate_review_endpoint, IST_TZ
+
+        # 0) Verify SYSTEM_PROMPT and user_prompt replace old rules with new location rules
+        sys_low = groq_service.SYSTEM_PROMPT.lower()
+        self.assertNotIn("max 1-2 reviews", sys_low)
+        self.assertIn("exactly 1 of the 3 reviews", sys_low)
+        self.assertIn("other 2 reviews contain no location at all", sys_low)
+
+        prompts_captured = []
+
+        def capture_prompt(**kwargs):
+            prompts_captured.append(kwargs["messages"][1]["content"])
+            return _mock_groq_response(
+                '["Polite staff and neat Haircut styling with zero rush.", '
+                '"Yahan Haircut service kaafi smooth raha aur wait kam tha.", '
+                '"Clean salon setup and punctual Haircut appointment overall."]'
+            )
+
+        with patch.object(groq_service.client.chat.completions, "create", side_effect=capture_prompt), \
+             patch.object(groq_service, "_log_ai_event"):
+            await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                city="Lucknow",
+                area_locality="Gomti Nagar",
+                allow_location_mention=False,
+            )
+            await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                city="Lucknow",
+                area_locality="Gomti Nagar",
+                allow_location_mention=True,
+            )
+
+        self.assertNotIn("Lucknow", prompts_captured[0])
+        self.assertNotIn("Gomti Nagar", prompts_captured[0])
+        self.assertIn("do not mention any locality or city name", prompts_captured[0].lower())
+
+        self.assertIn("- City: Lucknow", prompts_captured[1])
+        self.assertIn("- Area/locality: Gomti Nagar", prompts_captured[1])
+        self.assertIn("exactly 1 of the 3 reviews", prompts_captured[1].lower())
+        self.assertNotIn("max 1-2 reviews", prompts_captured[1].lower())
+
+        # 1) DB test for IST calendar day budget, probability, and session persistence in ScanEvent.step_logs
+        engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        models.Base.metadata.create_all(
+            bind=engine,
+            tables=[
+                models.User.__table__,
+                models.Business.__table__,
+                models.MenuItem.__table__,
+                models.QRCode.__table__,
+                models.GeneratedReviewHistory.__table__,
+            ],
+        )
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE TABLE IF NOT EXISTS scan_events ("
+                "id INTEGER PRIMARY KEY, qr_code_id INTEGER, business_id INTEGER, session_id TEXT, "
+                "stage TEXT, qr_slug TEXT, step_logs JSON, redirected_to_google BOOLEAN, "
+                "time_spent_seconds INTEGER, overall_rating INTEGER, food_rating INTEGER, "
+                "service_rating INTEGER, atmosphere_rating INTEGER, selected_items TEXT, "
+                "meal_type TEXT, price_range TEXT, seating_type TEXT, wait_time TEXT, "
+                "review_variant INTEGER, review_text TEXT, language TEXT, was_negative BOOLEAN, "
+                "device_type TEXT, user_agent TEXT, review_language TEXT, ip_hash TEXT, "
+                "hour_of_day INTEGER, day_of_week INTEGER, scanned_at DATETIME, updated_at DATETIME)"
+            ))
+        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        db = SessionLocal()
+        try:
+            owner = models.User(email="ist@glow.com", full_name="IST", is_active=True, plan="premium")
+            db.add(owner)
+            db.commit()
+            db.refresh(owner)
+
+            biz = models.Business(
+                owner_id=owner.id,
+                name="Glow Salon",
+                slug="glow-ist",
+                category="salon",
+                business_type="service",
+                city="Lucknow",
+                area_locality="Gomti Nagar",
+            )
+            db.add(biz)
+            db.commit()
+            db.refresh(biz)
+
+            qr = models.QRCode(business_id=biz.id, label="Main", slug="glow-ist", is_active=True)
+            db.add(qr)
+
+            # Fix "now" to 2026-12-08 01:00 IST (= 2026-12-07 19:30 UTC).
+            # Previous IST day: 2026-12-07 23:45 IST (= 2026-12-07 18:15 UTC) -> MUST NOT count today!
+            # Same IST day:     2026-12-08 00:15 IST (= 2026-12-07 18:45 UTC) -> COUNTS today (1 of 2)!
+            prev_ist_utc = datetime(2026, 12, 7, 18, 15, tzinfo=timezone.utc)
+            same_ist_utc = datetime(2026, 12, 7, 18, 45, tzinfo=timezone.utc)
+            fake_now_ist = datetime(2026, 12, 8, 1, 0, tzinfo=IST_TZ)
+
+            db.add(models.ScanEvent(
+                qr_code_id=qr.id,
+                business_id=biz.id,
+                session_id="prev-day-yes",
+                step_logs={"location_mention": True},
+                scanned_at=prev_ist_utc,
+            ))
+            db.add(models.ScanEvent(
+                qr_code_id=qr.id,
+                business_id=biz.id,
+                session_id="same-day-yes-1",
+                step_logs={"location_mention": True},
+                scanned_at=same_ist_utc,
+            ))
+            s_allow = models.ScanEvent(
+                qr_code_id=qr.id,
+                business_id=biz.id,
+                session_id="sess-allow-2",
+                step_logs={},
+                scanned_at=same_ist_utc,
+            )
+            s_over = models.ScanEvent(
+                qr_code_id=qr.id,
+                business_id=biz.id,
+                session_id="sess-over-3",
+                step_logs={},
+                scanned_at=same_ist_utc,
+            )
+            db.add_all([s_allow, s_over])
+            db.commit()
+
+            seen_allow_flags = []
+
+            async def fake_gen_reviews(**kwargs):
+                seen_allow_flags.append(kwargs.get("allow_location_mention"))
+                return {"reviews": ["r1", "r2", "r3"], "ai_generated_reviews": ["r1", "r2", "r3"]}
+
+            with patch.dict(
+                os.environ,
+                {"LOCATION_MENTIONS_PER_DAY": "2", "LOCATION_MENTION_PROBABILITY": "1.0"},
+                clear=False,
+            ), patch("routers.scan._now_ist", return_value=fake_now_ist), \
+                 patch("routers.scan.generate_reviews", side_effect=fake_gen_reviews):
+                # 1) Budget used today = 1 (< 2) -> allowed! Decision persisted to s_allow.step_logs
+                await generate_review_endpoint(
+                    schemas.ReviewGenerationRequest(
+                        qr_slug="glow-ist",
+                        business_name="Glow Salon",
+                        category="salon",
+                        overall_rating=5,
+                        selected_items=["Haircut"],
+                        session_id="sess-allow-2",
+                        is_refresh=False,
+                    ),
+                    db=db,
+                )
+                db.refresh(s_allow)
+                self.assertEqual(s_allow.step_logs.get("location_mention"), True)
+
+                # 2) Budget now = 2/2 -> new session sess-over-3 MUST NOT be allowed even with probability 1.0
+                await generate_review_endpoint(
+                    schemas.ReviewGenerationRequest(
+                        qr_slug="glow-ist",
+                        business_name="Glow Salon",
+                        category="salon",
+                        overall_rating=5,
+                        selected_items=["Haircut"],
+                        session_id="sess-over-3",
+                        is_refresh=False,
+                    ),
+                    db=db,
+                )
+                db.refresh(s_over)
+                self.assertEqual(s_over.step_logs.get("location_mention"), False)
+
+                # 3) Refresh on s_allow KEEPS True even though budget is full and even if prob=0.0
+                with patch.dict(os.environ, {"LOCATION_MENTION_PROBABILITY": "0.0"}, clear=False):
+                    await generate_review_endpoint(
+                        schemas.ReviewGenerationRequest(
+                            qr_slug="glow-ist",
+                            business_name="Glow Salon",
+                            category="salon",
+                            overall_rating=5,
+                            selected_items=["Haircut"],
+                            session_id="sess-allow-2",
+                            is_refresh=True,
+                        ),
+                        db=db,
+                    )
+                # 4) Refresh on s_over KEEPS False even with prob=1.0
+                await generate_review_endpoint(
+                    schemas.ReviewGenerationRequest(
+                        qr_slug="glow-ist",
+                        business_name="Glow Salon",
+                        category="salon",
+                        overall_rating=5,
+                        selected_items=["Haircut"],
+                        session_id="sess-over-3",
+                        is_refresh=True,
+                    ),
+                    db=db,
+                )
+
+            self.assertEqual(seen_allow_flags, [True, False, True, False])
+        finally:
+            db.close()
+            engine.dispose()
 
 
 if __name__ == "__main__":
