@@ -269,8 +269,7 @@ STRUCTURE VARIATION:
 Vary each review across different angles (Experience-first, Product-first, Emotion-first, Short casual, Concise detail) — never repeat the same structure or opening word twice.
 
 LANGUAGE SLOTS & PURITY:
-- For 5 reviews: Slot 1,3,5 = ENGLISH only; Slot 2,4 = HINGLISH only (Roman-script).
-- For 3 reviews: Slot 1,3 = ENGLISH only; Slot 2 = HINGLISH only (Roman-script).
+- Always generate 3 reviews: Slot 1 = ENGLISH only; Slot 2 = HINGLISH only (Roman-script); Slot 3 = ENGLISH only.
 - English slots: ZERO Hindi/Urdu words (not even "acha", "tha", "hai", "mast", "kaafi", "zaroor", "bahut").
 - Hinglish slots: consistent Roman-script Hindi-English mix (not English + 1 Hindi word); no back-to-back repeated Hindi words ("thoda thoda", "kaafi kaafi", "bahut bahut"); grounded tone for non-restaurant categories (never "maza aaya" or "mast"); strictly gender-neutral (no karungi/karunga, aaungi/aaunga, chahungi/chahunga; use "dobara nahi aana hoga"); no female-only forms ("aayi", "ayi", "hui", "gayi", "khush hui", "karti hoon", "kar rahi thi").
 - BOTH styles: each review 25-35 words, max 3 short lines, one idea per review, no filler/intro/outro.
@@ -588,6 +587,7 @@ async def generate_reviews(
     return_debug: bool = False,
     category_label: str = None,
     business_type: str = None,
+    previous_reviews: list[str] = None,
     **kwargs
 ):
     selected_items = [
@@ -872,16 +872,15 @@ async def generate_reviews(
         else ""
     )
 
-    variant_count = 5 if plan in ("premium", "trial") else 3
-    slots_rule = (
-        "Slot 1=English, Slot 2=Hinglish, Slot 3=English, Slot 4=Hinglish, Slot 5=English"
-        if variant_count == 5
-        else "Slot 1=English, Slot 2=Hinglish, Slot 3=English"
-    )
-    json_example = (
-        '["review1", "review2", "review3", "review4", "review5"]'
-        if variant_count == 5
-        else '["review1", "review2", "review3"]'
+    variant_count = 3
+    slots_rule = "Slot 1=English, Slot 2=Hinglish, Slot 3=English"
+    json_example = '["review1", "review2", "review3"]'
+    prev_list = [str(r).strip() for r in (previous_reviews or []) if str(r).strip()][:9]
+    prev_section = (
+        "\n\nPREVIOUSLY SHOWN REVIEWS (do not repeat these openings, phrasing or structure):\n"
+        + "\n".join(f"- {r}" for r in prev_list)
+        if prev_list
+        else ""
     )
     user_prompt = f"""Business: {business_name} | Category: {effective_category}{category_detail_line}
 {city_line}
@@ -903,7 +902,7 @@ RULES:
 - {slots_rule} (strict language purity).
 - City max 1 review; business name max 2; no duplicate starting words or structures.
 - Output ONLY a valid JSON array of {variant_count} strings, no markdown:
-{json_example}"""
+{json_example}{prev_section}"""
 
     _place = cat_ctx["place_word"]
     _non_dining = _is_nonfood_cat or _place.lower() not in ["restaurant", "fine dining"]
@@ -915,16 +914,16 @@ RULES:
     _food_re = _get_food_retry_regex(_place) if _is_nonfood_cat else None
     _bad_tokens = ("your city", "their city", "{", "}", "[business", "[city", "[name", "<name>", "<city")
 
+    def _norm_review(text_val: str) -> str:
+        return " ".join(text_val.lower().split())
+
     accepted_slots: list = [None] * variant_count
     slot_soft_hits: list[int] = [0] * variant_count
-    seen_norms: set[str] = set()
+    seen_norms: set[str] = {_norm_review(r) for r in prev_list}
     attempts_used = 0
     rejected_variant_count = 0
     fallback_used_count = 0
     last_reject_reason = None
-
-    def _norm_review(text_val: str) -> str:
-        return " ".join(text_val.lower().split())
 
     def _build_attempt_prompt(attempt_idx: int) -> str:
         missing_idxs = [i for i, v in enumerate(accepted_slots) if v is None]
@@ -932,7 +931,7 @@ RULES:
             return user_prompt
         missing_n = len(missing_idxs)
         slots_desc = ", ".join(
-            f"Slot {i + 1} ({'Hinglish' if i in (1, 3) else 'English'})"
+            f"Slot {i + 1} ({'Hinglish' if i == 1 else 'English'})"
             for i in missing_idxs
         )
         kept_list = [v for v in accepted_slots if v is not None]
@@ -953,7 +952,7 @@ RULES:
             break
         attempts_used += 1
         attempt_prompt = _build_attempt_prompt(attempt)
-        request_max_tokens = 150 + 75 * len(missing_indices)
+        request_max_tokens = 660
         try:
             text = ""
             try:
@@ -1135,24 +1134,25 @@ RULES:
                             print(f"Failed to send rate limit alert: {email_e}")
                 last_reject_reason = last_reject_reason or ("api_error" if "groq_err" in locals() or "429" in str(e) else "total_failure")
 
+    fb_offset_base = len(prev_list)
     for idx in range(variant_count):
         if accepted_slots[idx] is None:
-            lang = 'hinglish' if idx in (1, 3) else 'english'
+            lang = 'hinglish' if idx == 1 else 'english'
             chosen_fb = None
             for offset in range(5):
-                candidate_fb = get_fallback_review(business_name, lang, idx + offset, selected_items, rating=overall_rating)
+                candidate_fb = get_fallback_review(business_name, lang, fb_offset_base + idx + offset, selected_items, rating=overall_rating)
                 if _norm_review(candidate_fb) not in seen_norms:
                     chosen_fb = candidate_fb
                     break
             if chosen_fb is None:
-                chosen_fb = get_fallback_review(business_name, lang, idx, selected_items, rating=overall_rating)
+                chosen_fb = get_fallback_review(business_name, lang, fb_offset_base + idx, selected_items, rating=overall_rating)
             accepted_slots[idx] = chosen_fb
             seen_norms.add(_norm_review(chosen_fb))
             fallback_used_count += 1
 
     safe_reviews = []
     for idx, rev in enumerate(accepted_slots[:variant_count]):
-        lang = 'hinglish' if idx in (1, 3) else 'english'
+        lang = 'hinglish' if idx == 1 else 'english'
         trimmed_rev, _ = _truncate_to_last_sentence(rev or "", max_words=40)
         if not trimmed_rev:
             trimmed_rev = get_fallback_review(business_name, lang, idx, selected_items, rating=overall_rating)

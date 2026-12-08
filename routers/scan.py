@@ -129,8 +129,39 @@ def record_scan(record: schemas.ScanRecordCreate, request: Request, db: Session 
         db.commit()
         return {"session_id": scan.session_id, "recorded": True}
 
+MAX_REFRESHES_PER_SESSION = 3
+
+
 @router.post("/api/scan/generate-review")
 async def generate_review_endpoint(req: schemas.ReviewGenerationRequest, db: Session = Depends(get_db)):
+    refresh_count = 0
+    scan = None
+    if req.session_id:
+        query = db.query(models.ScanEvent).filter(models.ScanEvent.session_id == req.session_id)
+        if req.is_refresh:
+            query = query.with_for_update()
+        scan = query.first()
+        if scan:
+            logs = dict(scan.step_logs or {})
+            refresh_count = int(logs.get("refresh_count", 0) or 0)
+
+    if req.is_refresh:
+        if not req.session_id or not scan:
+            raise HTTPException(
+                status_code=400,
+                detail="Valid scan session is required to refresh suggestions.",
+            )
+        if refresh_count >= MAX_REFRESHES_PER_SESSION:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Maximum {MAX_REFRESHES_PER_SESSION} refreshes reached for this session.",
+            )
+        refresh_count += 1
+        updated_logs = dict(scan.step_logs or {})
+        updated_logs["refresh_count"] = refresh_count
+        scan.step_logs = updated_logs
+        db.commit()
+
     variants = await generate_reviews(
         business_name=req.business_name,
         category=req.category,
@@ -141,9 +172,15 @@ async def generate_review_endpoint(req: schemas.ReviewGenerationRequest, db: Ses
         session_id=req.session_id,
         category_label=req.category_label,
         business_type=req.business_type,
+        previous_reviews=req.previous_reviews if req.is_refresh else None,
     )
-    
-    return {"variants": variants, "language": req.language}
+
+    return {
+        "variants": variants,
+        "language": req.language,
+        "refreshes_used": refresh_count,
+        "refreshes_remaining": max(0, MAX_REFRESHES_PER_SESSION - refresh_count),
+    }
 
 @router.post("/api/scan/feedback")
 def submit_feedback(feedback: schemas.FeedbackSubmitCreate, db: Session = Depends(get_db)):

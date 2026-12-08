@@ -374,21 +374,19 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r_cafe["category"], "cafe")
 
     async def test_per_variant_partial_regeneration_and_no_duplicates(self):
-        # 1) 1 bad of 5 variants keeps the 4 clean originals and asks for ONLY 1 replacement
+        # 1) 1 bad of 3 variants keeps the 2 clean originals and asks for ONLY 1 replacement
         prompts_seen = []
-        attempt1_five = (
+        attempt1_three = (
             '["Original clean NEET review one from student.", '
             '"Agli baar bhi yahan zaroor aaungi NEET batch ke liye.", '
-            '"Original clean NEET review three with great clarity.", '
-            '"NEET preparation kaafi smooth rahi aur teachers supportive hain.", '
-            '"Original clean NEET review five from happy parent."]'
+            '"Original clean NEET review three with great clarity."]'
         )
         replacement_one = '["Replaced second slot NEET review without gendered ending."]'
 
         def fake_partial(**kwargs):
             prompts_seen.append(kwargs["messages"][1]["content"])
             if len(prompts_seen) == 1:
-                return _mock_groq_response(attempt1_five)
+                return _mock_groq_response(attempt1_three)
             return _mock_groq_response(replacement_one)
 
         with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_partial), \
@@ -405,19 +403,15 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertIn("only 1 new replacement", prompts_seen[1].lower())
         self.assertIn("Original clean NEET review one from student.", res)
         self.assertIn("Original clean NEET review three with great clarity.", res)
-        self.assertIn("NEET preparation kaafi smooth rahi aur teachers supportive hain.", res)
-        self.assertIn("Original clean NEET review five from happy parent.", res)
         self.assertIn("Replaced second slot NEET review without gendered ending.", res)
-        self.assertEqual(len(res), 5)
-        self.assertEqual(len(set(res)), 5)
+        self.assertEqual(len(res), 3)
+        self.assertEqual(len(set(res)), 3)
 
         # 2) If that 1 bad slot keeps failing across 2 extra attempts, ONLY that 1 slot uses fallback
         attempt1_one_bad_mock = (
             '["Original one for NEET coaching here.", '
             '"NEET ka syllabus kaafi accha tha.", '
-            '"Original three with mock tests invention.", '
-            '"NEET classes kaafi organized rahi yahan.", '
-            '"Original five for NEET preparation."]'
+            '"Original three with mock tests invention."]'
         )
         still_bad = '["Still inventing mock tests on retry."]'
         with patch.object(
@@ -438,26 +432,22 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="premium",
             )
         self.assertEqual(mock_p3.call_count, 3)
-        self.assertEqual(len(res_partial_fb), 5)
-        self.assertEqual(len(set(res_partial_fb)), 5)
+        self.assertEqual(len(res_partial_fb), 3)
+        self.assertEqual(len(set(res_partial_fb)), 3)
         self.assertEqual(res_partial_fb[0], "Original one for NEET coaching here.")
         self.assertEqual(res_partial_fb[1], "NEET ka syllabus kaafi accha tha.")
-        self.assertEqual(res_partial_fb[3], "NEET classes kaafi organized rahi yahan.")
-        self.assertEqual(res_partial_fb[4], "Original five for NEET preparation.")
         self.assertNotIn("mock tests", res_partial_fb[2].lower())
 
-        # 3) All 5 bad on all 3 attempts still returns 5 valid non-duplicate items
-        all_bad_five = (
+        # 3) All 3 bad on all 3 attempts still returns 3 valid non-duplicate items
+        all_bad_three = (
             '["Invented mock tests one.", '
             '"Invented mock tests two.", '
-            '"Invented mock tests three.", '
-            '"Invented mock tests four.", '
-            '"Invented mock tests five."]'
+            '"Invented mock tests three."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
             "create",
-            return_value=_mock_groq_response(all_bad_five),
+            return_value=_mock_groq_response(all_bad_three),
         ) as mock_all_bad, patch.object(groq_service, "_log_ai_event"):
             res_all_fb = await groq_service.generate_reviews(
                 business_name="Vernika Academy",
@@ -468,8 +458,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="premium",
             )
         self.assertEqual(mock_all_bad.call_count, 3)
-        self.assertEqual(len(res_all_fb), 5)
-        self.assertEqual(len(set(res_all_fb)), 5)
+        self.assertEqual(len(res_all_fb), 3)
+        self.assertEqual(len(set(res_all_fb)), 3)
 
     async def test_jewellery_retail_hard_vs_soft_split(self):
         # Soft hits ("lightweight design", "handcrafted") pass on 1 call and never reject
@@ -1043,39 +1033,23 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("some without punctuation perfection", sys_low)
         self.assertNotIn("some reviews slightly incomplete", sys_low)
 
-        # 5-variant fallback uses Hinglish ONLY at indices 1 and 3, English at 0, 2, 4
-        with patch.object(groq_service.client.chat.completions, "create", return_value=_mock_groq_response("[]")), \
-             patch.object(groq_service, "_log_ai_event"), \
-             patch.object(groq_service, "get_fallback_review", side_effect=lambda b, lang, idx, items=None, rating=None: f"{lang}-{idx}"):
-            res5 = await groq_service.generate_reviews(
-                business_name="Glow Salon",
-                category="salon",
-                business_type="service",
-                overall_rating=5,
-                selected_items=["Haircut"],
-                plan="premium",
-            )
-        self.assertEqual(res5[0].split("-")[0], "english")
-        self.assertEqual(res5[1].split("-")[0], "hinglish")
-        self.assertEqual(res5[2].split("-")[0], "english")
-        self.assertEqual(res5[3].split("-")[0], "hinglish")
-        self.assertEqual(res5[4].split("-")[0], "english")
-
-        # 3-variant fallback uses Hinglish at index 1, English at 0 and 2
-        with patch.object(groq_service.client.chat.completions, "create", return_value=_mock_groq_response("[]")), \
-             patch.object(groq_service, "_log_ai_event"), \
-             patch.object(groq_service, "get_fallback_review", side_effect=lambda b, lang, idx, items=None, rating=None: f"{lang}-{idx}"):
-            res3 = await groq_service.generate_reviews(
-                business_name="Glow Salon",
-                category="salon",
-                business_type="service",
-                overall_rating=5,
-                selected_items=["Haircut"],
-                plan="basic",
-            )
-        self.assertEqual(res3[0].split("-")[0], "english")
-        self.assertEqual(res3[1].split("-")[0], "hinglish")
-        self.assertEqual(res3[2].split("-")[0], "english")
+        # All plans (trial, basic, premium) use 3-variant fallback: Hinglish at index 1, English at 0 and 2
+        for plan_name in ("trial", "basic", "premium"):
+            with patch.object(groq_service.client.chat.completions, "create", return_value=_mock_groq_response("[]")), \
+                 patch.object(groq_service, "_log_ai_event"), \
+                 patch.object(groq_service, "get_fallback_review", side_effect=lambda b, lang, idx, items=None, rating=None: f"{lang}-{idx}"):
+                res3 = await groq_service.generate_reviews(
+                    business_name="Glow Salon",
+                    category="salon",
+                    business_type="service",
+                    overall_rating=5,
+                    selected_items=["Haircut"],
+                    plan=plan_name,
+                )
+            self.assertEqual(len(res3), 3)
+            self.assertEqual(res3[0].split("-")[0], "english")
+            self.assertEqual(res3[1].split("-")[0], "hinglish")
+            self.assertEqual(res3[2].split("-")[0], "english")
 
     async def test_email_service_import_and_429_wait_together_and_empty_length_finish_reason(self):
         import io
@@ -1109,7 +1083,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 selected_items=["Haircut"],
                 plan="basic",
             )
-        self.assertEqual(captured_kwargs.get("max_tokens"), 375)
+        self.assertEqual(captured_kwargs.get("max_tokens"), 660)
         self.assertEqual(mock_sleep.call_count, 2)
         mock_sleep.assert_has_calls([call(6.0), call(6.0)])
         mock_alert.assert_called_once()
@@ -1275,8 +1249,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         for stale in ("20-60", "20–60", "60 words", "3-4 lines"):
             self.assertNotIn(stale, sys_low)
 
-        # Verify prompt length rule + dynamic max_tokens for premium (5 -> 525) and basic (3 -> 375)
-        for plan, expected_tokens in (("premium", 525), ("basic", 375)):
+        # Verify prompt length rule + 3 variants + max_tokens=660 for ALL plans (trial, basic, premium)
+        for plan in ("trial", "basic", "premium"):
             captured = {}
 
             def fake_create(**kwargs):
@@ -1285,14 +1259,12 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 return _mock_groq_response(
                     '["Booked an evening table for Butter Chicken here. Service was quick and attentive throughout.", '
                     '"Butter Chicken ka taste kaafi fresh tha aur service smooth rahi.", '
-                    '"Clean dining setup and warm staff made our lunch effortless.", '
-                    '"Yahan ka staff polite hai aur order time pe mil gaya.", '
-                    '"Good flavour balance and comfortable seating for a quick meal."]'
+                    '"Clean dining setup and warm staff made our lunch effortless."]'
                 )
 
             with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_create), \
                  patch.object(groq_service, "_log_ai_event"):
-                await groq_service.generate_reviews(
+                res_plan = await groq_service.generate_reviews(
                     business_name="Spice Garden",
                     category="restaurant",
                     business_type="food",
@@ -1302,13 +1274,14 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                     city="Lucknow",
                 )
 
-            self.assertEqual(captured["max_tokens"], expected_tokens)
+            self.assertEqual(len(res_plan), 3)
+            self.assertEqual(captured["max_tokens"], 660)
             up_low = captured["user_prompt"].lower()
             self.assertIn(expected_len_rule, up_low)
             for stale in ("20-60", "20–60", "60 words"):
                 self.assertNotIn(stale, up_low)
 
-        # Verify partial regen scales max_tokens down (1 missing -> 225) and >40-word review truncates cleanly at last full sentence
+        # Verify partial regen keeps max_tokens=660 and >40-word review truncates cleanly at last full sentence
         long_3sent = (
             "Quick haircut and clean styling by the team at Glow Salon. "
             "The staff listened carefully to what I wanted and kept everything comfortable. "
@@ -1340,7 +1313,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="basic",
             )
 
-        self.assertEqual(partial_calls, [375, 225])
+        self.assertEqual(partial_calls, [660, 660])
         self.assertEqual(len(res_trunc), 3)
         self.assertEqual(
             res_trunc[0],
@@ -1354,6 +1327,149 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         kept, ok_flag = groq_service._truncate_to_last_sentence(single_runon_45w, max_words=40)
         self.assertFalse(ok_flag)
         self.assertEqual(kept, single_runon_45w)
+
+    async def test_refresh_prompt_dedupe_and_backend_session_cap(self):
+        from fastapi import HTTPException
+        import schemas
+        from routers.scan import generate_review_endpoint
+
+        # 1) previous_reviews passed into user_prompt + exact duplicate rejected
+        prev = [
+            "Friendly staff and sharp Haircut at Glow Salon.",
+            "Glow Salon mein Haircut experience kaafi smooth raha.",
+            "Clean setup and helpful stylist for my Haircut.",
+        ]
+        captured_prompts = []
+
+        def fake_refresh_llm(**kwargs):
+            captured_prompts.append(kwargs["messages"][1]["content"])
+            if len(captured_prompts) == 1:
+                return _mock_groq_response(
+                    '["Friendly staff and sharp Haircut at Glow Salon.", '
+                    '"Haircut karane ke baad look kaafi fresh laga aur service quick thi.", '
+                    '"Polite stylist and calm experience for my Haircut visit."]'
+                )
+            return _mock_groq_response(
+                '["Booked my Haircut easily and loved the attentive service at Glow Salon."]'
+            )
+
+        with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_refresh_llm), \
+             patch.object(groq_service, "_log_ai_event"):
+            refreshed = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="premium",
+                previous_reviews=prev,
+            )
+
+        self.assertEqual(len(refreshed), 3)
+        self.assertIn("do not repeat these openings, phrasing or structure", captured_prompts[0].lower())
+        self.assertIn(prev[0], captured_prompts[0])
+        self.assertNotIn(prev[0], refreshed)
+
+        # 2) Server-side session cap on POST /api/scan/generate-review (max 3 refreshes)
+        fake_scan = SimpleNamespace(session_id="sess-123", step_logs={})
+
+        class _FakeQuery:
+            def __init__(self, target):
+                self._target = target
+
+            def filter(self, *args, **kwargs):
+                return self
+
+            def with_for_update(self):
+                return self
+
+            def first(self):
+                return self._target
+
+        class _FakeDB:
+            def __init__(self, target):
+                self._target = target
+                self.commits = 0
+
+            def query(self, *args, **kwargs):
+                return _FakeQuery(self._target)
+
+            def commit(self):
+                self.commits += 1
+
+        from unittest.mock import AsyncMock
+        fake_db = _FakeDB(fake_scan)
+        mock_gen = patch(
+            "routers.scan.generate_reviews",
+            new_callable=AsyncMock,
+            return_value=["One.", "Two.", "Three."],
+        )
+
+        with mock_gen as m_gen:
+            init_req = schemas.ReviewGenerationRequest(
+                qr_slug="glow-salon",
+                business_name="Glow Salon",
+                category="salon",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                session_id="sess-123",
+                is_refresh=False,
+            )
+            r0 = await generate_review_endpoint(init_req, db=fake_db)
+            self.assertEqual(r0["refreshes_used"], 0)
+            self.assertEqual(r0["refreshes_remaining"], 3)
+
+            for step_num in (1, 2, 3):
+                ref_req = schemas.ReviewGenerationRequest(
+                    qr_slug="glow-salon",
+                    business_name="Glow Salon",
+                    category="salon",
+                    overall_rating=5,
+                    selected_items=["Haircut"],
+                    session_id="sess-123",
+                    is_refresh=True,
+                    previous_reviews=prev,
+                )
+                r_n = await generate_review_endpoint(ref_req, db=fake_db)
+                self.assertEqual(r_n["refreshes_used"], step_num)
+                self.assertEqual(r_n["refreshes_remaining"], 3 - step_num)
+
+            self.assertEqual(m_gen.call_count, 4)
+
+            # 4th refresh must fail cleanly without calling generate_reviews
+            with self.assertRaises(HTTPException) as cap_ctx:
+                await generate_review_endpoint(
+                    schemas.ReviewGenerationRequest(
+                        qr_slug="glow-salon",
+                        business_name="Glow Salon",
+                        category="salon",
+                        overall_rating=5,
+                        selected_items=["Haircut"],
+                        session_id="sess-123",
+                        is_refresh=True,
+                        previous_reviews=prev,
+                    ),
+                    db=fake_db,
+                )
+            self.assertEqual(cap_ctx.exception.status_code, 429)
+            self.assertIn("maximum 3 refreshes", cap_ctx.exception.detail.lower())
+            self.assertEqual(m_gen.call_count, 4)
+
+            # Missing session_id on refresh must be rejected cleanly
+            with self.assertRaises(HTTPException) as bad_ctx:
+                await generate_review_endpoint(
+                    schemas.ReviewGenerationRequest(
+                        qr_slug="glow-salon",
+                        business_name="Glow Salon",
+                        category="salon",
+                        overall_rating=5,
+                        selected_items=["Haircut"],
+                        session_id=None,
+                        is_refresh=True,
+                    ),
+                    db=fake_db,
+                )
+            self.assertEqual(bad_ctx.exception.status_code, 400)
 
 
 if __name__ == "__main__":

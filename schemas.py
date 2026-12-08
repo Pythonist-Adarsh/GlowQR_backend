@@ -196,6 +196,8 @@ class ReviewGenerationRequest(BaseModel):
     plan: str = "trial"
     city: Optional[str] = None
     session_id: Optional[str] = None
+    is_refresh: bool = False
+    previous_reviews: List[str] = []
 
 class MenuItemAnalytics(BaseModel):
     name: str
