@@ -1779,7 +1779,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                     )
                 return _mock_groq_response('["' + seed_dup + '", "' + seed_dup + '"]')
 
-            with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_hist_partial), \
+            with patch.dict(os.environ, {"LOCATION_MENTION_PROBABILITY": "1.0"}, clear=False), \
+                 patch.object(groq_service.client.chat.completions, "create", side_effect=fake_hist_partial), \
                  patch.object(groq_service, "_log_ai_event") as mock_hist_log:
                 ep_res = await generate_review_endpoint(
                     schemas.ReviewGenerationRequest(
@@ -2141,6 +2142,124 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         finally:
             db.close()
             engine.dispose()
+
+    async def test_location_mention_validators_and_business_name_exemption(self):
+        # 1) allow_location_mention=False rejects standalone city/area ("location_not_allowed"),
+        #    keeps word-boundary safety ("goals" != "Goa"), and exempts business names containing city/area words.
+        resp_not_allowed = _mock_groq_response(
+            '["Good Haircut and polite staff at Lucknow Spice Kitchen today.", '
+            '"Yahan Haircut achha tha par Lucknow mein traffic kaafi zyada laga.", '
+            '"Clean chairs and steady Grooming in Gomti Nagar without delay."]'
+        )
+        retry_not_allowed = _mock_groq_response(
+            '["Haircut service kaafi smooth raha aur staff ne dhyan diya.", '
+            '"Calm studio setup and punctual Grooming session for our goals."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[resp_not_allowed, retry_not_allowed],
+        ), patch.object(groq_service, "_log_ai_event") as mock_log_no_loc:
+            dbg_no_loc = await groq_service.generate_reviews(
+                business_name="Lucknow Spice Kitchen",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                city="Lucknow",
+                area_locality="Gomti Nagar",
+                allow_location_mention=False,
+                return_debug=True,
+            )
+
+        self.assertEqual(len(dbg_no_loc["ai_generated_reviews"]), 3)
+        self.assertIn("Lucknow Spice Kitchen", dbg_no_loc["reviews"][0])
+        self.assertIn("location_not_allowed", dbg_no_loc["event_reason"])
+        self.assertEqual(mock_log_no_loc.call_args.args[2], "success")
+
+        # Word-boundary substring check when city="Goa" -> "goals" is allowed, standalone "Goa" is rejected
+        goa_bad = _mock_groq_response(
+            '["Focused salon care helped all my Haircut goals turn out neat.", '
+            '"Yahan Haircut achha raha aur goa mein bhi staff kaafi polite tha.", '
+            '"Tidy stations and calm Haircut service without any waiting."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=goa_bad,
+        ), patch.object(groq_service, "_log_ai_event") as mock_goa_log:
+            dbg_goa = await groq_service.generate_reviews(
+                business_name="Velvet Trim Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                city="Goa",
+                allow_location_mention=False,
+                return_debug=True,
+            )
+        self.assertIn("Haircut goals", dbg_goa["reviews"][0])
+        self.assertEqual(dbg_goa["fallback_used_count"], 1)
+        self.assertIn("location_not_allowed", mock_goa_log.call_args.args[3])
+
+        # 2) allow_location_mention=True: rejects BOTH city+area in one review and >1 location in batch ("location_over_limit")
+        both_and_extra = _mock_groq_response(
+            '["Visited Gomti Nagar in Lucknow for a quick Haircut session.", '
+            '"Yahan Gomti Nagar branch mein Haircut kaafi smooth aur fast raha.", '
+            '"Friendly stylists gave a tidy Haircut in Lucknow this afternoon."]'
+        )
+        retry_over_limit = _mock_groq_response(
+            '["Clean styling chair and polite team for a neat Haircut.", '
+            '"Steady Grooming service with calm hospitality throughout."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[both_and_extra, retry_over_limit],
+        ), patch.object(groq_service, "_log_ai_event") as mock_log_over:
+            dbg_over = await groq_service.generate_reviews(
+                business_name="Velvet Trim Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                city="Lucknow",
+                area_locality="Gomti Nagar",
+                allow_location_mention=True,
+                return_debug=True,
+            )
+
+        # Slot 1 rejected (both city+area), Slot 2 accepted (area only), Slot 3 rejected (2nd location in batch) -> replaced on retry
+        self.assertIn("Gomti Nagar", dbg_over["reviews"][1])
+        self.assertEqual(dbg_over["attempts_used"], 2)
+        self.assertIn("slot1:location_over_limit", dbg_over["event_reason"])
+        self.assertIn("slot3:location_over_limit", dbg_over["event_reason"])
+        self.assertEqual(mock_log_over.call_args.args[2], "success")
+
+        # 3) Overlapping area/city ("Noida Sector 18" vs "Noida") counts once, not as both city+area
+        noida_overlap = _mock_groq_response(
+            '["Polite staff and neat Haircut finish near Noida Sector 18 today.", '
+            '"Yahan Haircut karwana smooth raha aur staff ne poora dhyan diya.", '
+            '"Quiet grooming chairs and quick Haircut session without delay."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=noida_overlap,
+        ), patch.object(groq_service, "_log_ai_event"):
+            dbg_noida = await groq_service.generate_reviews(
+                business_name="Velvet Trim Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                city="Noida",
+                area_locality="Noida Sector 18",
+                allow_location_mention=True,
+                return_debug=True,
+            )
+        self.assertEqual(dbg_noida["attempts_used"], 1)
+        self.assertEqual(dbg_noida["fallback_used_count"], 0)
 
 
 if __name__ == "__main__":

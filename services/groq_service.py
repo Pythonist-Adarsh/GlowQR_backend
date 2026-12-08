@@ -444,6 +444,41 @@ def _has_grammar_issue(text: str) -> bool:
     return False
 
 
+def _build_location_regex(phrase: str):
+    parts = (phrase or "").strip().split()
+    if not parts:
+        return None
+    pattern = r"\s+".join(_re_mod.escape(p) for p in parts)
+    return _re_mod.compile(r"(?<!\w)" + pattern + r"(?!\w)", _re_mod.IGNORECASE)
+
+
+def _detect_location_mentions(text: str, business_name_re, area_re, city_re) -> tuple[bool, bool]:
+    """Return (has_area, has_city) outside business_name occurrences."""
+    scrubbed = text or ""
+    if business_name_re:
+        scrubbed = business_name_re.sub(" ", scrubbed)
+
+    has_area = False
+    has_city = False
+    if area_re and city_re:
+        if len(area_re.pattern) >= len(city_re.pattern):
+            if area_re.search(scrubbed):
+                has_area = True
+                scrubbed = area_re.sub(" ", scrubbed)
+            has_city = bool(city_re.search(scrubbed))
+        else:
+            if city_re.search(scrubbed):
+                has_city = True
+                scrubbed = city_re.sub(" ", scrubbed)
+            has_area = bool(area_re.search(scrubbed))
+    elif area_re:
+        has_area = bool(area_re.search(scrubbed))
+    elif city_re:
+        has_city = bool(city_re.search(scrubbed))
+
+    return has_area, has_city
+
+
 def _truncate_to_last_sentence(text: str, max_words: int = 40) -> tuple[str, bool]:
     """Keep full sentences fitting within max_words; never cut mid-sentence or return empty."""
     src = (text or "").strip()
@@ -1034,6 +1069,9 @@ RULES:
     # Bug 2 & 7: category-aware food-word retry filter for non-food categories
     _food_re = _get_food_retry_regex(_place) if _is_nonfood_cat else None
     _bad_tokens = ("your city", "their city", "{", "}", "[business", "[city", "[name", "<name>", "<city")
+    _biz_name_re = _build_location_regex(business_name)
+    _city_re = _build_location_regex(business_location)
+    _area_re = _build_location_regex(business_area)
 
     def _norm_review(text_val: str) -> str:
         return " ".join(text_val.lower().split())
@@ -1229,6 +1267,19 @@ RULES:
                     return None, None, "abrupt_ending"
                 if _has_grammar_issue(fixed_text):
                     return None, None, "grammar_sanity_failed"
+                has_area, has_city = _detect_location_mentions(fixed_text, _biz_name_re, _area_re, _city_re)
+                if not allow_location_mention:
+                    if has_area or has_city:
+                        return None, None, "location_not_allowed"
+                else:
+                    if has_area and has_city:
+                        return None, None, "location_over_limit"
+                    if (has_area or has_city) and any(
+                        any(_detect_location_mentions(v, _biz_name_re, _area_re, _city_re))
+                        for v in accepted_slots
+                        if v is not None
+                    ):
+                        return None, None, "location_over_limit"
                 if _RELATIVE_STORY_RE.search(fixed_text) and any(
                     _RELATIVE_STORY_RE.search(v) for v in accepted_slots if v is not None
                 ):
