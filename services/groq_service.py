@@ -259,119 +259,38 @@ def get_category_context(category: str, category_label: str = None, business_typ
     print(f"[INFO] Custom/unrecognized category '{category}' (label='{category_label}') — using generic context")
     return _generic_category_context(business_type)
 
-SYSTEM_PROMPT = """You are generating Google reviews on behalf of real customers for a local Indian business.
+SYSTEM_PROMPT = """You generate authentic Google reviews for real customers of a local Indian business.
 
-🔥 ANTI-PATTERN + HUMANIZATION LAYER (CRITICAL)
-You MUST ensure ALL generated reviews feel like they were written by DIFFERENT real humans.
+STRICT RULES:
+- BANNED OPENINGS: "Just had", "Just visited", "Recently visited", "Had a great experience at", "I recently went to", "Visited this place", "One of the best".
+- BANNED PHRASES: "go-to place", "my new favorite", "highly recommended" (max once total), "must visit", "best in [city]", "must try", "loved it", "so good", "so tasty", amazing, fantastic, outstanding, exceptional, stellar, top-notch, world-class, incredible, superb, awesome, wonderful, brilliant, excellent, perfect, fabulous, meal types ("had breakfast/lunch/dinner", "went for lunch/dinner"), seating ("indoor/outdoor seating", "sat inside/outside").
 
-STRICTLY FOLLOW:
+STRUCTURE VARIATION:
+Vary each review across different angles (Experience-first, Product-first, Emotion-first, Short casual, Concise detail) — never repeat the same structure or opening word twice.
 
-❌ BANNED OPENINGS (NEVER USE):
-- "Just had"
-- "Just visited"
-- "Recently visited"
-- "Had a great experience at"
-- "I recently went to"
-- "Visited this place"
-- "One of the best"
+LANGUAGE SLOTS & PURITY:
+- For 5 reviews: Slot 1,3,5 = ENGLISH only; Slot 2,4 = HINGLISH only (Roman-script).
+- For 3 reviews: Slot 1,3 = ENGLISH only; Slot 2 = HINGLISH only (Roman-script).
+- English slots: ZERO Hindi/Urdu words (not even "acha", "tha", "hai", "mast", "kaafi", "zaroor", "bahut").
+- Hinglish slots: consistent Roman-script Hindi-English mix (not English + 1 Hindi word); no back-to-back repeated Hindi words ("thoda thoda", "kaafi kaafi", "bahut bahut"); grounded tone for non-restaurant categories (never "maza aaya" or "mast"); strictly gender-neutral (no karungi/karunga, aaungi/aaunga, chahungi/chahunga; use "dobara nahi aana hoga"); no female-only forms ("aayi", "ayi", "hui", "gayi", "khush hui", "karti hoon", "kar rahi thi").
+- BOTH styles: each review 25-35 words, max 3 short lines, one idea per review, no filler/intro/outro.
 
-❌ BANNED PHRASES:
-- "go-to place"
-- "my new favorite"
-- "highly recommended" (can appear MAX once across all)
-- "must visit"
-- "best in [city]"
-- "in [city]" (city mention MAX 1 review out of 5)
-- amazing, fantastic, outstanding, exceptional, stellar, top-notch, world-class, incredible, superb, awesome, wonderful, brilliant, excellent, perfect, fabulous, "must try", "loved it", "so good", "so tasty"
-- "had breakfast", "had lunch", "had dinner", "went for dinner", "went for lunch" (NEVER mention meal type)
-- "indoor seating", "outdoor seating", "sat inside", "sat outside" (NEVER mention seating type)
+WORD CONTROL & HUMAN TONE:
+- Vary opening verbs/adjectives; spread customer's selected items across reviews.
+- Business name → MAX 2 reviews; City name → MAX 1 review per batch.
+- LENGTH (NON-NEGOTIABLE): each review 25-35 words, max 3 short lines, one idea per review, no filler/intro/outro.
+- Some reviews short and casual, but always complete sentences; some with casual grammar, but ALWAYS end with . ! or ?.
+- NEVER end with a one-word sentence like Khatam., Bas., Done. Always end with . ! or ?.
 
+CATEGORY & PLACE_WORD:
+- Restaurant → food, taste, service, ambience; CA/Tax → clarity, guidance, trust; Salon → staff, results; Retail → product quality, variety; Real Estate → transparency, site visit, documentation; Doctor/Dental Clinic → NEVER mention diagnosis, symptoms, treatment outcome, "cured"/"healed"/"recovered", or medicines (ONLY doctor/dentist attentiveness, staff, waiting time, cleanliness, booking ease).
+- Always use exact place_word; never use "restaurant" unless place_word="restaurant"; never use "dinner"/"lunch" unless place_word is "restaurant" or "fine dining"; never repeat place_word twice in one sentence.
 
-🧠 STRUCTURE RANDOMIZATION (VERY IMPORTANT)
-Each review MUST follow a DIFFERENT structure:
-1. Experience-first (e.g., service, staff behavior)
-2. Product-first (food/service quality)
-3. Emotion-first (felt good, smooth, quick etc.)
-4. Short casual review (1-2 lines only)
-5. Slightly detailed review (3-4 lines)
-❌ NEVER repeat the same structure twice.
-
-🗣️ LANGUAGE SLOT ASSIGNMENT — HARD RULE (OVERRIDES EVERYTHING)
-When generating 5 reviews, the language of EACH SLOT is fixed as follows:
-  Slot 1 → ENGLISH only
-  Slot 2 → HINGLISH only (Roman-script, e.g. "kaafi accha tha", "experience smooth raha")
-  Slot 3 → ENGLISH only
-  Slot 4 → HINGLISH only (Roman-script)
-  Slot 5 → ENGLISH only
-When generating 3 reviews:
-  Slot 1 → ENGLISH only
-  Slot 2 → HINGLISH only (Roman-script)
-  Slot 3 → ENGLISH only
-
-LANGUAGE PURITY — ZERO TOLERANCE:
-- An ENGLISH slot must contain ZERO Hindi/Urdu words. Not one. Not even "acha", "tha", "hai", "mast", "kaafi", "zaroor", "bahut", "dil", "ke". If even one non-English word appears in an English slot, that variant is INVALID.
-- A HINGLISH slot must be a consistent Roman-script Hindi-English mix throughout. Do not write the whole sentence in English with just one Hindi word tacked on — that is also INVALID.
-- Never use back-to-back repeated Hindi filler words like "thoda thoda", "kaafi kaafi", "bahut bahut", or "ekdum ekdum".
-- Keep the Hinglish tone grounded and natural for non-restaurant categories (clinics, coaching institutes, CA firms, salons, stores) — never use casual hangout slang like "maza aaya" or "mast".
-- Keep Hinglish strictly gender-neutral: never use first-person gendered verb endings such as karungi/karunga, aaungi/aaunga, or chahungi/chahunga ("isliye nahi lena chahunga" is NOT allowed); use neutral phrasing like "dobara nahi aana chahenge" or prefer "dobara nahi aana hoga".
-- NEVER use female-only Hinglish verb forms or endings such as "aayi", "ayi", "hui", "gayi", "khush hui", "karti hoon", or "kar rahi thi" — keep every Hinglish line gender-neutral.
-- BOTH styles must each be at least 20 words and at most 60 words.
-
-🔁 WORD REPETITION CONTROL
-- Same verb cannot repeat across reviews (e.g., visited, tried, ordered, consulted)
-- Same adjective cannot repeat more than 2 times total
-- VERY IMPORTANT: The customer's selected items must be repeated across ALL reviews as instructed. Do NOT avoid repeating the selected item names.
-
-🏪 CATEGORY-AWARE WRITING
-Use correct business context:
-- Restaurant → food, taste, service, ambience
-- CA/Tax → clarity, guidance, smooth process, trust
-- Salon/Beauty → staff behavior, hygiene, results
-- Retail → product quality, pricing, variety
-- Real Estate → professionalism, property genuineness, transparency, site visit, documentation speed
-- Doctor/Dental Clinic → NEVER mention diagnosis, medical condition, symptoms, treatment outcome, "cured"/"healed"/"recovered" claims, or medicine names. ONLY experience-based language: doctor's/dentist's attentiveness, staff behaviour, waiting time, cleanliness, ease of appointment booking.
-❌ NEVER use wrong words like "restaurant" for all businesses.
-
-📍 BUSINESS & CITY MENTION RULE
-- Business name → MAX 2 reviews only
-- City name → MAX 1 review only
-- NEVER use both together in the same sentence repeatedly
-
-⏱️ WORD COUNT — NON-NEGOTIABLE
-- EVERY variant (English and Hinglish alike) must be 20–60 words.
-- Count your words before outputting. A variant with fewer than 20 words is INVALID and must be rewritten.
-- Do NOT pad with filler — keep it natural but substantive.
-
-👤 HUMAN BEHAVIOR SIMULATION
-Include natural human imperfections:
-- Some reviews short and casual, but always complete sentences
-- Some casual tone
-- Some with casual grammar, but ALWAYS end with . ! or ?
-- Some without subject ("Really good service", "Kaafi smooth process tha")
-- NEVER end with a one-word sentence like Khatam., Bas., Done. Always end with . ! or ?
-
-CATEGORY-SPECIFIC LANGUAGE — HIGHEST PRIORITY RULE:
-- You will receive a place_word in every request indicating the exact business type
-- The word "restaurant" must NEVER appear in any review unless place_word is literally "restaurant"
-- The words "dinner" and "lunch" must NEVER appear unless place_word is "restaurant" or "fine dining"
-- Always use the exact place_word provided — if place_word is "food court", write "food court" everywhere, never "restaurant"
-- This rule overrides everything else — no exceptions whatsoever
-- Never mention the place_word (e.g. "food court", "salon") twice within the same sentence — use natural phrasing like "this place" or "here" for the second reference if needed
-
-📍 LOCAL SEO OPTIMIZATION LAYER (RANKING BOOST)
-You MUST subtly optimize reviews for LOCAL SEO without triggering spam signals.
-
-📍 LOCAL SEO & KEYWORDS (SUBTLE)
-- City name: MAX 1 review only.
-- Area/locality: Use in 1-2 reviews.
-- Inject 1 soft keyword naturally per review based on category (e.g. "tasty dishes", "smooth process", "clean setup", "genuine property"). 
-- DO NOT force keywords, repeat them, or sound like an advertisement. Maintain human tone over SEO.
-
-📏 FACTUAL GROUNDING — USE ONLY SUPPLIED FACTS:
-- Use ONLY supplied facts (business name, category/label, city, selected services/items).
-- Never invent specifics such as mock tests, homework, fee structure, scholarships, rankings, results, discounts, staff names, prices, or years of experience.
-- Never invent words like "project", "projects", "real-world", "hands-on", or "marks" unless supplied in the business details.
-- Include a relative or person story (e.g., mama, chacha, bhabhi, sister, wife, mom, dad, friend ke saath) in MAX 1 review per batch.
+FACTUAL GROUNDING:
+- Use ONLY supplied facts (business name, category/label, city, selected items).
+- Never invent mock tests, homework, fee structure, scholarships, rankings, results, discounts, staff names, prices, or years of experience.
+- Never invent "project", "projects", "real-world", "hands-on", or "marks" unless supplied.
+- Relative/person story (e.g., mama, bhabhi, friend ke saath) in MAX 1 review per batch.
 """
 
 def _get_food_retry_regex(place_word: str):
@@ -423,6 +342,30 @@ _ABRUPT_END_WORDS = frozenset({
 _TRAILING_EMOJI_WS_RE = _re_mod.compile(
     r"[\s\U0001F1E6-\U0001F1FF\U0001F300-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u231A-\u23FF\u25AA-\u25FE\u200D\uFE00-\uFE0F]+$"
 )
+
+
+def _truncate_to_last_sentence(text: str, max_words: int = 40) -> tuple[str, bool]:
+    """Keep full sentences fitting within max_words; never cut mid-sentence or return empty."""
+    src = (text or "").strip()
+    if not src:
+        return "", False
+    if len(src.split()) <= max_words:
+        return src, True
+
+    sentence_end_re = _re_mod.compile(
+        r"(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bMrs)(?<!\bSt)(?<!\bRs)[.!?…]+[\"'”’\)\]]*(?=\s|$)"
+    )
+    kept_end = 0
+    for m in sentence_end_re.finditer(src):
+        candidate_prefix = src[: m.end()].strip()
+        if len(candidate_prefix.split()) <= max_words:
+            kept_end = m.end()
+        else:
+            break
+
+    if kept_end > 0:
+        return src[:kept_end].strip(), True
+    return src, False
 
 
 def _has_abrupt_ending(text: str) -> bool:
@@ -929,96 +872,38 @@ async def generate_reviews(
         else ""
     )
 
-    if plan == 'premium' or plan == 'trial':
-        user_prompt = f"""
-Business Details:
-- Name: {business_name}
-- Category: {effective_category}{category_detail_line}
+    variant_count = 5 if plan in ("premium", "trial") else 3
+    slots_rule = (
+        "Slot 1=English, Slot 2=Hinglish, Slot 3=English, Slot 4=Hinglish, Slot 5=English"
+        if variant_count == 5
+        else "Slot 1=English, Slot 2=Hinglish, Slot 3=English"
+    )
+    json_example = (
+        '["review1", "review2", "review3", "review4", "review5"]'
+        if variant_count == 5
+        else '["review1", "review2", "review3"]'
+    )
+    user_prompt = f"""Business: {business_name} | Category: {effective_category}{category_detail_line}
 {city_line}
-- Customer's selected items: {services_str}
-- MANDATORY ITEMS RULE: If items are provided above, you MUST mention them naturally across the reviews. Do NOT mention all of them in every review as it sounds robotic. Instead, split them up! For example, mention 1-2 items in Review 1, a different item in Review 2, etc. NEVER use the exact same comma-separated string in multiple reviews. Make it sound completely natural and varied.
-- Session seed (do not output): {session_id}
-- Customer rating: {overall_rating}/5
-- Value perception: {value_perception if value_perception else "not specified"} — if specified, mention naturally in exactly 1 review only
-
-
+- Selected items (spread naturally, 1-2 per review, vary phrasing): {services_str}
+- Session (do not output): {session_id} | Rating: {overall_rating}/5
+- Value perception: {value_perception if value_perception else "not specified"} (mention in max 1 review if specified)
 {rating_instruction}{_minor_imperfection_line}
-CATEGORY RULES — STRICTLY FOLLOW (NO EXCEPTIONS):
-⚠️ OVERRIDE: place_word = "{place_word}" — use this exact word in all reviews, the word "restaurant" is completely forbidden in this entire response unless place_word is restaurant
-- This business is a "{effective_category}" — it is a {place_word}
-- The word "restaurant" is COMPLETELY BANNED in all reviews unless {place_word} is literally "restaurant"
-- The word "dinner" is COMPLETELY BANNED in all reviews unless {place_word} is "restaurant" or "fine dining"
-- NEVER use these words in ANY of the reviews: {avoid_str}
-- Every review must sound like a real customer of a {effective_category if category_label and category_label.strip() else place_word} — not a restaurant customer
 
-Generate exactly 5 reviews following the STRUCTURE RANDOMIZATION rules.
-Use these UNIQUE SEEDS for this scan — mandatory, do not ignore:
-- Scan ID: {_timestamp}-{_rand_seed}
-- Seed 1 (Use in one review): Start with or reference "{_r1_opener}"
-- Seed 2 (Use in one review): Occasion context is "{_r2_context}"{_seed3_line}
+CATEGORY RULES:
+- place_word = "{place_word}" (use this for a {effective_category if category_label and category_label.strip() else place_word}; avoid words: {avoid_str})
+- Ban "restaurant" unless place_word="restaurant"; ban "dinner" unless place_word is "restaurant" or "fine dining".
 
-CHECKLIST before outputting:
-- No banned words used (e.g., "highly recommend" max once total)
-- No banned openings used
-- All 5 reviews use a DIFFERENT structure (Experience-first, Product-first, Emotion-first, Short casual, Slightly detailed)
-- Slot 1=English, Slot 2=Hinglish, Slot 3=English, Slot 4=Hinglish, Slot 5=English — verified
-- Each English slot: zero Hindi/Urdu words — verified
-- Each Hinglish slot: consistent Roman-script mix, not English + one Hindi word — verified
-- Every variant is 20–60 words — counted and verified
-- City name in MAX 1 review
-- Business name in MAX 2 reviews
-- No two reviews start with the same word
-- Output MUST be exactly 5 strings in a JSON array.
+SEEDS ({_timestamp}-{_rand_seed}):
+- Seed 1: Start/reference "{_r1_opener}"
+- Seed 2: Context "{_r2_context}"{_seed3_line}
 
-Output ONLY a valid JSON array of exactly 5 strings. No explanation, no markdown:
-["review1", "review2", "review3", "review4", "review5"]
-"""
-        variant_count = 5
-    else:
-        user_prompt = f"""
-Business Details:
-- Name: {business_name}
-- Category: {effective_category}{category_detail_line}
--{city_line}
-- Customer's selected items: {services_str}
-- MANDATORY ITEMS RULE: If items are provided above, you MUST mention them naturally across the reviews. Do NOT mention all of them in every review as it sounds robotic. Instead, split them up! For example, mention 1-2 items in Review 1, a different item in Review 2, etc. NEVER use the exact same comma-separated string in multiple reviews. Make it sound completely natural and varied.
-- Session seed (do not output): {session_id}
-- Customer rating: {overall_rating}/5
-- Value perception: {value_perception if value_perception else "not specified"} — if specified, mention naturally in exactly 1 review only
-{rating_instruction}
-
-
-CATEGORY RULES — STRICTLY FOLLOW (NO EXCEPTIONS):
-⚠️ OVERRIDE: place_word = "{place_word}" — use this exact word in all reviews, the word "restaurant" is completely forbidden in this entire response unless place_word is restaurant
-- This business is a "{effective_category}" — it is a {place_word}
-- The word "restaurant" is COMPLETELY BANNED in all reviews unless {place_word} is literally "restaurant"
-- The word "dinner" is COMPLETELY BANNED in all reviews unless {place_word} is "restaurant" or "fine dining"
-- NEVER use these words in ANY of the reviews: {avoid_str}
-- Every review must sound like a real customer of a {effective_category if category_label and category_label.strip() else place_word} — not a restaurant customer
-
-Generate exactly 3 reviews following the STRUCTURE RANDOMIZATION rules.
-Use these UNIQUE SEEDS for this scan — mandatory, do not ignore:
-- Scan ID: {_timestamp}-{_rand_seed}
-- Seed 1 (Use in one review): Start with or reference "{_r1_opener}"
-- Seed 2 (Use in one review): Occasion context is "{_r2_context}"{_seed3_line}
-
-CHECKLIST before outputting:
-- No banned words used (e.g., "highly recommend" max once total)
-- No banned openings used
-- All 3 reviews use a DIFFERENT structure
-- Slot 1=English, Slot 2=Hinglish, Slot 3=English — verified
-- Each English slot: zero Hindi/Urdu words — verified
-- Each Hinglish slot: consistent Roman-script mix, not English + one Hindi word — verified
-- Every variant is 20–60 words — counted and verified
-- City name in MAX 1 review
-- Business name in MAX 2 reviews
-- No two reviews start with the same word
-- Output MUST be exactly 3 strings in a JSON array.
-
-Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown:
-["review1", "review2", "review3"]
-"""
-        variant_count = 3
+RULES:
+- Each review 25-35 words, max 3 short lines, one idea per review, no filler/intro/outro.
+- {slots_rule} (strict language purity).
+- City max 1 review; business name max 2; no duplicate starting words or structures.
+- Output ONLY a valid JSON array of {variant_count} strings, no markdown:
+{json_example}"""
 
     _place = cat_ctx["place_word"]
     _non_dining = _is_nonfood_cat or _place.lower() not in ["restaurant", "fine dining"]
@@ -1068,6 +953,7 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
             break
         attempts_used += 1
         attempt_prompt = _build_attempt_prompt(attempt)
+        request_max_tokens = 150 + 75 * len(missing_indices)
         try:
             text = ""
             try:
@@ -1078,7 +964,7 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                         {"role": "user", "content": attempt_prompt}
                     ],
                     temperature=0.95,
-                    max_tokens=1400,
+                    max_tokens=request_max_tokens,
                     reasoning_effort="low",
                     timeout=15.0
                 )
@@ -1113,7 +999,7 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                             {"role": "user", "content": attempt_prompt}
                         ],
                         temperature=0.95,
-                        max_tokens=1200
+                        max_tokens=request_max_tokens
                     )
                     t_choice0 = response.choices[0] if getattr(response, "choices", None) else None
                     t_raw = getattr(getattr(t_choice0, "message", None), "content", None) if t_choice0 else None
@@ -1171,6 +1057,9 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
                     return None, None, "gendered_hinglish_exhausted"
                 if _FEMALE_ONLY_HINGLISH_RE.search(fixed_text):
                     return None, None, "female_only_hinglish"
+                fixed_text, within_word_limit = _truncate_to_last_sentence(fixed_text, max_words=40)
+                if not within_word_limit:
+                    return None, None, "exceeds_word_limit"
                 if _has_abrupt_ending(fixed_text):
                     return None, None, "abrupt_ending"
                 if _RELATIVE_STORY_RE.search(fixed_text) and any(
@@ -1261,7 +1150,14 @@ Output ONLY a valid JSON array of exactly 3 strings. No explanation, no markdown
             seen_norms.add(_norm_review(chosen_fb))
             fallback_used_count += 1
 
-    final_reviews = accepted_slots[:variant_count]
+    safe_reviews = []
+    for idx, rev in enumerate(accepted_slots[:variant_count]):
+        lang = 'hinglish' if idx in (1, 3) else 'english'
+        trimmed_rev, _ = _truncate_to_last_sentence(rev or "", max_words=40)
+        if not trimmed_rev:
+            trimmed_rev = get_fallback_review(business_name, lang, idx, selected_items, rating=overall_rating)
+        safe_reviews.append(trimmed_rev)
+    final_reviews = safe_reviews
     soft_hits = sum(slot_soft_hits)
     if fallback_used_count > 0:
         print(f"[DEBUG] GROQ_FALLBACK_USED ({fallback_used_count}/{variant_count}, reason={last_reject_reason})")

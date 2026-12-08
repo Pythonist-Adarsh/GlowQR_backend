@@ -1109,7 +1109,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 selected_items=["Haircut"],
                 plan="basic",
             )
-        self.assertEqual(captured_kwargs.get("max_tokens"), 1400)
+        self.assertEqual(captured_kwargs.get("max_tokens"), 375)
         self.assertEqual(mock_sleep.call_count, 2)
         mock_sleep.assert_has_calls([call(6.0), call(6.0)])
         mock_alert.assert_called_once()
@@ -1267,6 +1267,93 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.get("/").status_code, 200)
         self.assertEqual(client.head("/").status_code, 200)
         self.assertEqual(client.head("/health").status_code, 200)
+
+    async def test_short_reviews_prompt_max_tokens_and_sentence_truncation(self):
+        expected_len_rule = "each review 25-35 words, max 3 short lines, one idea per review, no filler/intro/outro"
+        sys_low = groq_service.SYSTEM_PROMPT.lower()
+        self.assertIn(expected_len_rule, sys_low)
+        for stale in ("20-60", "20–60", "60 words", "3-4 lines"):
+            self.assertNotIn(stale, sys_low)
+
+        # Verify prompt length rule + dynamic max_tokens for premium (5 -> 525) and basic (3 -> 375)
+        for plan, expected_tokens in (("premium", 525), ("basic", 375)):
+            captured = {}
+
+            def fake_create(**kwargs):
+                captured["max_tokens"] = kwargs.get("max_tokens")
+                captured["user_prompt"] = kwargs["messages"][1]["content"]
+                return _mock_groq_response(
+                    '["Booked an evening table for Butter Chicken here. Service was quick and attentive throughout.", '
+                    '"Butter Chicken ka taste kaafi fresh tha aur service smooth rahi.", '
+                    '"Clean dining setup and warm staff made our lunch effortless.", '
+                    '"Yahan ka staff polite hai aur order time pe mil gaya.", '
+                    '"Good flavour balance and comfortable seating for a quick meal."]'
+                )
+
+            with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_create), \
+                 patch.object(groq_service, "_log_ai_event"):
+                await groq_service.generate_reviews(
+                    business_name="Spice Garden",
+                    category="restaurant",
+                    business_type="food",
+                    overall_rating=5,
+                    selected_items=["Butter Chicken"],
+                    plan=plan,
+                    city="Lucknow",
+                )
+
+            self.assertEqual(captured["max_tokens"], expected_tokens)
+            up_low = captured["user_prompt"].lower()
+            self.assertIn(expected_len_rule, up_low)
+            for stale in ("20-60", "20–60", "60 words"):
+                self.assertNotIn(stale, up_low)
+
+        # Verify partial regen scales max_tokens down (1 missing -> 225) and >40-word review truncates cleanly at last full sentence
+        long_3sent = (
+            "Quick haircut and clean styling by the team at Glow Salon. "
+            "The staff listened carefully to what I wanted and kept everything comfortable. "
+            "Every single corner looked neat and I will surely come back next month with my colleagues for another round of grooming and care very soon."
+        )  # > 40 words total; first 2 sentences = 24 words
+        single_runon_45w = " ".join(["word"] * 44) + " end."
+        partial_calls = []
+
+        def fake_partial(**kwargs):
+            partial_calls.append(kwargs.get("max_tokens"))
+            if len(partial_calls) == 1:
+                return _mock_groq_response(
+                    '["' + long_3sent + '", '
+                    '"Haircut kaafi neat tha aur service time pe complete raha.", '
+                    '"' + single_runon_45w + '"]'
+                )
+            return _mock_groq_response(
+                '["Polite staff and smooth Haircut session at Glow Salon today."]'
+            )
+
+        with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_partial), \
+             patch.object(groq_service, "_log_ai_event"):
+            res_trunc = await groq_service.generate_reviews(
+                business_name="Glow Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                plan="basic",
+            )
+
+        self.assertEqual(partial_calls, [375, 225])
+        self.assertEqual(len(res_trunc), 3)
+        self.assertEqual(
+            res_trunc[0],
+            "Quick haircut and clean styling by the team at Glow Salon. "
+            "The staff listened carefully to what I wanted and kept everything comfortable.",
+        )
+        self.assertLessEqual(len(res_trunc[0].split()), 40)
+        self.assertTrue(all(r.strip() for r in res_trunc))
+
+        # Direct helper check: never cuts mid-sentence and never returns empty for non-empty text
+        kept, ok_flag = groq_service._truncate_to_last_sentence(single_runon_45w, max_words=40)
+        self.assertFalse(ok_flag)
+        self.assertEqual(kept, single_runon_45w)
 
 
 if __name__ == "__main__":
