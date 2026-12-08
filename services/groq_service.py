@@ -14,6 +14,64 @@ DEFAULT_REVIEW_MODEL_FALLBACK = "openai/gpt-oss-20b"
 DEEPINFRA_BASE_URL = "https://api.deepinfra.com/v1/openai"
 SIMILARITY_JACCARD_THRESHOLD = 0.45
 SIMILARITY_NGRAM_SIZE = 6
+DEFAULT_REVIEW_TIME_BUDGET_SECONDS = 20.0
+DEFAULT_PRIMARY_TIMEOUT_SECONDS = 8.0
+DEFAULT_FALLBACK_TIMEOUT_SECONDS = 15.0
+PRIMARY_CIRCUIT_OPEN_UNTIL = 0.0
+PRIMARY_CIRCUIT_REASON = None
+LAST_PRIMARY_AUTH_ALERT_TIME = 0.0
+
+
+def _reset_primary_circuit_breaker():
+    global PRIMARY_CIRCUIT_OPEN_UNTIL, PRIMARY_CIRCUIT_REASON, LAST_PRIMARY_AUTH_ALERT_TIME
+    PRIMARY_CIRCUIT_OPEN_UNTIL = 0.0
+    PRIMARY_CIRCUIT_REASON = None
+    LAST_PRIMARY_AUTH_ALERT_TIME = 0.0
+
+
+def _classify_primary_error(err: Exception) -> tuple[str, float, bool]:
+    """Return (reason_code, cooldown_seconds, send_auth_alert) for DeepInfra primary failures."""
+    status = getattr(err, "status_code", None)
+    if status is None:
+        resp = getattr(err, "response", None)
+        status = getattr(resp, "status_code", None)
+    err_str = str(err or "")
+    if status is None:
+        m_code = _re_mod.search(r"\b(?:Error code:\s*|HTTP\s*)?(401|402|403|429|5\d{2})\b", err_str)
+        if m_code:
+            status = int(m_code.group(1))
+
+    if status in (401, 402, 403):
+        return f"http_{status}", 900.0, True
+    if status == 429:
+        return "http_429", 60.0, False
+    if status is not None and 500 <= status < 600:
+        return f"http_{status}", 60.0, False
+    if isinstance(err, (TimeoutError, asyncio.TimeoutError)) or "timeout" in err_str.lower() or "timed out" in err_str.lower():
+        return "timeout", 60.0, False
+    return "error", 0.0, False
+
+
+def _trip_primary_circuit_breaker(err: Exception, model_name: str) -> str:
+    """Open DeepInfra primary circuit breaker per status/timeout policy without leaking keys."""
+    global PRIMARY_CIRCUIT_OPEN_UNTIL, PRIMARY_CIRCUIT_REASON, LAST_PRIMARY_AUTH_ALERT_TIME
+    code, cooldown_s, send_alert = _classify_primary_error(err)
+    if cooldown_s > 0:
+        PRIMARY_CIRCUIT_OPEN_UNTIL = max(PRIMARY_CIRCUIT_OPEN_UNTIL, _monotonic_now() + cooldown_s)
+        PRIMARY_CIRCUIT_REASON = code
+    if send_alert:
+        now_wall = time.time()
+        if now_wall - LAST_PRIMARY_AUTH_ALERT_TIME > 3600.0:
+            try:
+                from services.email_service import send_groq_rate_limit_alert
+                send_groq_rate_limit_alert(
+                    "DeepInfra Primary",
+                    f"DeepInfra primary model '{model_name}' paused for 15 minutes due to {code}. Please verify billing and provider account status.",
+                )
+                LAST_PRIMARY_AUTH_ALERT_TIME = now_wall
+            except Exception as alert_err:
+                print(f"Failed to send primary auth/billing alert: {alert_err}")
+    return code
 
 def _log_ai_event(business_name: str, category: str, status: str, reason: str = None):
     try:
@@ -73,6 +131,28 @@ def _resolve_review_temperature(model_name: str) -> float:
         except ValueError:
             pass
     return 0.95 if _supports_reasoning_effort(model_name) else 0.85
+
+
+def _resolve_max_tokens(model_name: str, missing_count: int, total_variants: int = 3) -> int:
+    if not _supports_reasoning_effort(model_name):
+        return 660
+    return 1400 if missing_count >= total_variants else 900
+
+
+def _monotonic_now() -> float:
+    return time.monotonic()
+
+
+def _get_review_time_budget_seconds() -> float:
+    raw = (os.environ.get("REVIEW_TIME_BUDGET_SECONDS") or "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_REVIEW_TIME_BUDGET_SECONDS
 
 
 def _get_deepinfra_client(api_key: str):
@@ -479,6 +559,96 @@ def _detect_location_mentions(text: str, business_name_re, area_re, city_re) -> 
     return has_area, has_city
 
 
+_ROMAN_HINDI_SLOT_TOKENS = frozenset({
+    "hai", "hain", "tha", "thi", "ka", "ki", "ke", "ko",
+    "mein", "aur", "bahut", "kaafi", "nahi", "achha", "accha",
+    "badhiya", "raha", "rahi", "laga", "lagi", "bhi", "toh", "yahan",
+})
+
+_ALL_EMOJI_STRIP_RE = _re_mod.compile(
+    r"[\U0001F1E6-\U0001F1FF\U0001F300-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u231A-\u23FF\u25AA-\u25FE\u200B\u200C\u200D\uFE0F]"
+)
+
+_MENTIONS_RATING_RE = _re_mod.compile(
+    r"(?:"
+    r"\b[1-5]\s*[-\u2010\u2011\u2013]?\s*stars?\b|"
+    r"\b(?:one|two|three|four|five)\s*[-\u2010\u2011\u2013]?\s*stars?\b|"
+    r"(?<!\d)[1-5]\s*/\s*5(?!\d)|"
+    r"\bout\s+of\s+(?:5|five)\b|"
+    r"\b(?:rating|rated|score)\s+(?:of\s+)?[1-5](?:\.\d+)?\b"
+    r")",
+    _re_mod.IGNORECASE,
+)
+
+_INVENTED_TIME_DAY_EVENT_RE = _re_mod.compile(
+    r"\b(?:"
+    r"\d+(?:\.\d+)?\s*[-\u2010\u2011\u2013]?\s*(?:minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|seconds?|secs?)|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    r"anniversary|birthday|wedding|engagement|reunion|get-together|office\s+party|date\s+night"
+    r")\b",
+    _re_mod.IGNORECASE,
+)
+
+
+def _normalize_review_typography(text: str) -> str:
+    """Normalize dashes, quotes/apostrophes, strip emojis, and collapse whitespace."""
+    out = text or ""
+    out = _re_mod.sub(r"\s*\u2014\s*", ", ", out)
+    out = _re_mod.sub(r"[\u2010\u2011\u2012\u2013\u2212]", "-", out)
+    out = _re_mod.sub(r"[\u2018\u2019\u201A\u201B\u2032]", "'", out)
+    out = _re_mod.sub(r"[\u201C\u201D\u201E\u201F\u2033]", '"', out)
+    out = out.replace("\u00A0", " ")
+    out = _ALL_EMOJI_STRIP_RE.sub("", out)
+    out = _re_mod.sub(r",\s*,+", ", ", out)
+    out = _re_mod.sub(r"\s+([.!?,;:])", r"\1", out)
+    return " ".join(out.split()).strip()
+
+
+def _build_supplied_term_scrub_patterns(terms: list[str]) -> list:
+    uniq = sorted({(t or "").strip() for t in terms if (t or "").strip()}, key=len, reverse=True)
+    patterns = []
+    for term in uniq:
+        pat = _build_location_regex(term)
+        if pat is not None:
+            patterns.append(pat)
+    return patterns
+
+
+def _scrub_supplied_terms(text: str, scrub_patterns: list) -> str:
+    scrubbed = text or ""
+    for pat in scrub_patterns:
+        scrubbed = pat.sub(" ", scrubbed)
+    return scrubbed
+
+
+def _count_roman_hindi_tokens(text: str, scrub_patterns: list = None) -> int:
+    clean_text = _scrub_supplied_terms(text, scrub_patterns) if scrub_patterns else (text or "")
+    tokens = _re_mod.findall(r"[a-z]+", clean_text.lower())
+    return sum(1 for tok in tokens if tok in _ROMAN_HINDI_SLOT_TOKENS)
+
+
+def _count_mentioned_items(text: str, items_list: list[str]) -> int:
+    if not items_list:
+        return 0
+    low = (text or "").lower()
+    matched = set()
+    for item in items_list:
+        cleaned_item = (item or "").strip()
+        if not cleaned_item:
+            continue
+        if _re_mod.search(r"(?<!\w)" + _re_mod.escape(cleaned_item) + r"(?!\w)", low, _re_mod.IGNORECASE):
+            matched.add(cleaned_item.lower())
+    return len(matched)
+
+
+def _has_invented_time_day_or_event(text: str, allowed_blob: str) -> bool:
+    for m in _INVENTED_TIME_DAY_EVENT_RE.finditer(text or ""):
+        hit = " ".join(m.group(0).lower().split())
+        if hit and hit not in allowed_blob:
+            return True
+    return False
+
+
 def _truncate_to_last_sentence(text: str, max_words: int = 40) -> tuple[str, bool]:
     """Keep full sentences fitting within max_words; never cut mid-sentence or return empty."""
     src = (text or "").strip()
@@ -666,50 +836,115 @@ def get_fallback_review(
     index: int,
     selected_items: list = None,
     rating: int = None,
+    slot_index: int = None,
 ) -> str:
-    name = business_name or 'this place'
+    name = (business_name or "this place").strip()
     items_list = [str(x).strip() for x in (selected_items or []) if str(x).strip()]
-    items_str = ", ".join(items_list) if items_list else ""
 
-    item1 = items_list[0] if len(items_list) > 0 else items_str
-    item2 = items_list[1] if len(items_list) > 1 else items_str
-    item3 = items_list[2] if len(items_list) > 2 else items_str
+    def _pair_items(pos: int) -> str:
+        if not items_list:
+            return ""
+        i1 = items_list[pos % len(items_list)]
+        if len(items_list) == 1:
+            return i1
+        i2 = items_list[(pos + 1) % len(items_list)]
+        if i2.lower() == i1.lower():
+            return i1
+        return f"{i1} and {i2}"
 
-    if rating is not None and rating <= 3:
-        fallbacks = {
-            'english': [
-                f"Visited {name} recently and overall things were decent." + (f" Tried {item1} during the visit." if item1 else " Staff handled basic requests adequately."),
-                f"Had an ordinary experience at {name} with fair service speed." + (f" The {item2} was reasonably good overall." if item2 else " Things went fine without major issues."),
-                f"Stopped by {name} and found the experience satisfactory overall." + (f" Included {item3} in our session." if item3 else " Staff stayed polite and attentive enough."),
-                f"Service at {name} was acceptable though there is room to improve." + (f" Picked {item1} which worked fine for us." if item1 else " Most parts of the visit were steady."),
-                f"Overall {name} offered a standard visit with helpful enough staff." + (f" Tried {item2} and the quality was okay." if item2 else " Might consider returning again later."),
+    def _one_item(pos: int) -> str:
+        return items_list[pos % len(items_list)] if items_list else ""
+
+    p0 = _pair_items(0)
+    p1 = _pair_items(1)
+    p2 = _pair_items(2)
+    s0 = _one_item(0)
+    s1 = _one_item(1)
+    s2 = _one_item(2)
+
+    is_mild = rating is not None and rating <= 3
+
+    if is_mild:
+        pools = {
+            "english_slot1": [
+                f"Service at {name} remained fairly steady overall, though pacing felt slightly uneven while handling {p0 or 'basic customer requests'} across our entire session from beginning to finish.",
+                f"Staff at {name} responded politely enough during our brief visit today, and choosing {s1 or 'their main offering'} delivered fair everyday practicality even when overall coordination could easily improve.",
+                f"My appointment involving {p2 or 'standard support options'} at {name} went smoothly without any real confusion, yet staff responsiveness still leaves noticeable room for stronger daily consistency.",
+                f"Picked {s0 or 'a regular option'} at {name}, and the team stayed approachable throughout our stop, though scheduling efficiency and billing clarity could use noticeable refinement going forward.",
+                f"Everything around {p1 or 'the scheduled session'} at {name} worked acceptably on arrival, while a quicker counter turnaround would noticeably raise customer confidence during busier business hours.",
+                f"The team at {name} managed {s2 or 'routine requirements'} competently enough from arrival onward, even though waiting between intermediate steps felt slower than ordinary visitors might prefer.",
+                f"Practical handling described {p0 or 'the basic service'} at {name}, where courteous counter staff kept things orderly despite avoidable delays in receiving helpful and timely status updates.",
+                f"Choosing {s1 or 'their standard service'} carefully at {name} brought acceptable dependability on the whole, though tighter workflow organization and clearer front-desk communication would make repeat visits feel much smoother.",
+                f"Front-desk guidance at {name} covered {p2 or 'essential service details'} reasonably well overall, while slightly more proactive follow-up from support staff would improve future client comfort.",
             ],
-            'hinglish': [
-                f"{name} par visit theek raha aur basic kaam bina dikkat ke ho gaya." + (f" {item1} ka experience bhi decent raha." if item1 else " Staff ka behaviour polite aur helpful tha."),
-                f"{name} mein service average rahi par staff ne dhyan se handle kiya." + (f" {item2} theek thaak aur kaam ka laga." if item2 else " Overall kaam smoothly complete raha."),
-                f"{name} ka experience normal raha aur staff ne politely baat ki." + (f" {item3} try kiya jo okay laga." if item3 else " Thoda aur better ho sakta tha overall."),
-                f"{name} par kaam bina zyada problem ke ho gaya aur staff supportive tha." + (f" {item1} average par satisfactory raha." if item1 else " General experience theek aur balanced raha."),
-                f"{name} ki service theek lagi par thodi aur speed better ho sakti hai." + (f" {item2} ke liye visit balanced raha." if item2 else " Overall decent aur fair experience raha."),
+            "english_slot3": [
+                f"Fair reliability summed up {p0 or 'my visit essentials'} at {name}, where patient counter staff managed each step properly despite an unexpectedly unhurried overall pace across completion.",
+                f"Tried {s1 or 'an everyday option'} at {name} and received polite basic customer support from staff, though smoother internal coordination between team members would noticeably strengthen overall client trust.",
+                f"Decent attention accompanied {p2 or 'the selected work'} at {name}, and straightforward instructions helped finish routine tasks without trouble despite modest scope left to polish responsiveness.",
+                f"Found {name} serviceable for {s0 or 'routine assistance'}, with approachable counter staff answering practical questions accurately even while the overall flow stayed functional and slightly slower than expected.",
+                f"Handling of {p1 or 'my request'} at {name} stayed reasonably predictable and straightforward throughout, though stronger follow-through would definitely bring the experience closer to consistent quality.",
+                f"Average convenience marked my time checking {s2 or 'key options'} at {name}, as courteous staff stayed helpful while overall service efficiency remained quite ordinary from start onward.",
+                f"Routine assistance around {p0 or 'general inquiries'} at {name} met basic visitor expectations fairly well, although brisker coordination among team members could easily prevent unnecessary waiting.",
+                f"Reasonable pricing and calm manners carefully supported {s1 or 'the main choice'} at {name}, even if quicker step-by-step processing would give regular visitors far stronger overall client confidence.",
+                f"Orderly counter support for {p2 or 'our requirements'} helped {name} finish the scheduled session fine, despite leaving clear room to refine everyday speed and follow-up responsiveness.",
+            ],
+            "hinglish_slot2": [
+                f"Yahan {name} mein {p0 or 'regular service'} ka kaam bilkul theek thaak raha, aur staff ne politely guide bhi kiya par overall coordination thoda aur fast ho sakta tha.",
+                f"General visit ke liye {name} par {s1 or 'basic support'} ka experience balanced raha, kyunki team helpful thi lekin process kaafi dheema laga aur wait bhi raha.",
+                f"Humne {name} mein {p2 or 'selected option'} try kiya jo kaafi normal raha, aur staff behaviour accha tha par speed aur follow-up thoda aur behtar ho sakta tha.",
+                f"Counter par {name} mein {s0 or 'kaam'} bina kisi confusion ke complete hua aur staff bhi supportive tha, par overall responsiveness mein improvement ki kaafi gunjaish hai.",
+                f"Service clarity {name} mein kaafi decent rahi aur {p1 or 'main option'} bhi theek laga, lekin busy rush ke dauraan poori team ko aur attentive hona chahiye.",
+                f"Aaram se {name} ke staff ne {s2 or 'regular requirements'} ko handle kiya aur guidance sahi thi, par total experience kaafi average aur thoda slow hi laga.",
+                f"Booking ka kaam {name} mein {p0 or 'kaafi simple aur clear'} raha aur yahan sabhi log polite the, par thodi aur efficiency hoti toh visit zyada accha lagta.",
+                f"Everyday assistance ke liye {name} par {s1 or 'yeh option'} kaam ka raha, kyunki staff ne dhyan bhi diya par response timing aur communication kaafi uneven lagi.",
+                f"Overall {name} mein {p2 or 'basic service'} ke dauraan behavior respectful aur calm raha, lekin kaam ki speed aur follow-up expect se thoda kam hi raha.",
             ],
         }
     else:
-        fallbacks = {
-            'english': [
-                f"Smooth experience from start to finish at {name}." + (f" Specially liked the {item1} here." if item1 else " Worth visiting again for reliable service."),
-                f"Service at {name} was prompt and everything was handled professionally." + (f" Tried the {item2} and really liked it." if item2 else " Staff stayed attentive and polite throughout."),
-                f"Welcoming setup at {name} with courteous staff who guided us well." + (f" The {item3} clearly stood out here." if item3 else " Happy with how smoothly things went."),
-                f"Well-organized and steady service throughout our visit to {name}." + (f" Loved choosing the {item1} this time." if item1 else " Will gladly visit this place again."),
-                f"Polite staff at {name} kept everything comfortable and unhurried." + (f" Checking out the {item2} was worthwhile." if item2 else " Solid quality and attentive care overall."),
+        pools = {
+            "english_slot1": [
+                f"Focused staff support at {name} made arranging {p0 or 'our priority requirements'} genuinely straightforward from arrival to completion with calm, transparent, and courteous communication shown right throughout.",
+                f"Courteous counter guidance at {name} kept {s1 or 'our chosen option'} well organized at every stage, and attentive handling ensured the entire session wrapped up without needless hassle.",
+                f"Booked {p2 or 'their main service offerings'} at {name} and truly appreciated the composed customer pace, helpful team attitude, and consistent everyday reliability shown across every step here.",
+                f"Polite specialists at {name} walked through the chosen {s0 or 'service detail'} very clearly right from arrival, creating a composed environment where thoughtful customer attention felt genuinely unhurried.",
+                f"Choosing {p1 or 'this practical service combination'} at {name} proved worthwhile thanks to steady team coordination, patient explanations, and attentive customer care from arrival through final wrap-up.",
+                f"Direct, helpful counter assistance clearly defined handling of {s2 or 'our scheduled session'} at {name}, as dedicated team members stayed patient, thorough, and courteous while maintaining crisp consistency.",
+                f"Reliable execution around {p0 or 'essential visit details'} at {name} stood out right away, strongly supported by cordial specialists who answered practical questions with genuine clarity today.",
+                f"Consistent everyday professionalism at {name} helped complete our priority {s1 or 'customer item'} quite efficiently today, leaving everyone reassured by their calm organization and transparent customer communication.",
+                f"Quiet efficiency and patient counter assistance surrounded {p2 or 'each requested step'} at {name}, making the entire customer experience feel dependable, well structured, and pleasant throughout.",
             ],
-            'hinglish': [
-                f"{name} par service kaafi smooth rahi aur staff behaviour bhi acha tha." + (f" {item1} ka experience sach mein pasand aaya." if item1 else " Overall visit kaafi comfortable aur positive raha."),
-                f"{name} mein staff kaafi polite aur attentive tha shuru se aakhir tak." + (f" {item2} try kiya jo kaafi badiya laga." if item2 else " Sab kuch aaram se aur smoothly complete raha."),
-                f"{name} ka setup calm aur organized laga aur guidance clear thi." + (f" {item3} ke liye yahan aana worthwhile raha." if item3 else " Dobara yahan aana zaroor pasand hoga."),
-                f"{name} par service aur guidance dono ache lage aur staff supportive tha." + (f" {item1} ne experience aur bhi better banaya." if item1 else " Bina kisi hassle ke kaam ho gaya."),
-                f"{name} ki service fast aur reliable rahi aur staff ne ache se guide kiya." + (f" {item2} dekh kar kaafi acha laga." if item2 else " Overall experience kaafi satisfying aur pleasant raha."),
+            "english_slot3": [
+                f"Thoughtful coordination at {name} kept {p0 or 'our chosen service items'} moving along reliably, while polite counter staff ensured every practical question was addressed patiently before finishing.",
+                f"Dependable quality clearly marked {s1 or 'this practical option'} throughout at {name}, where attentive personnel stayed approachable and maintained crisp, unhurried customer standards across our full scheduled session.",
+                f"Clear guidance around {p2 or 'both customer selections'} gave our visit to {name} a calm, effortless rhythm backed closely by friendly specialists and organized scheduling at the counter.",
+                f"Practical value came through quite clearly with {s0 or 'the main customer offering'} here at {name}, paired nicely alongside patient staff support that felt genuinely responsive and consistently attentive.",
+                f"Calm handling at {name} turned {p1 or 'these priority essentials'} into a pleasant, well-paced customer experience with courteous explanations and zero confusion right through final completion.",
+                f"Warm front-desk support at {name} made selecting the right {s2 or 'service option'} completely uncomplicated today, and punctual counter execution quickly confirmed why returning here always feels easy.",
+                f"Composed professionals at {name} managed {p0 or 'all our priority selections'} quite carefully, keeping client expectations clear while delivering consistent care without unnecessary waiting or extra fuss.",
+                f"Transparent explanations helped {name} deliver solid everyday client value on our chosen {s1 or 'main customer request'}, backed closely by composed, courteous specialists who respected every single detail.",
+                f"Steady quality across {p2 or 'everything we covered today'} made {name} a reassuring customer pick, with reliable staff ensuring comfort and thorough accuracy from start to end.",
+            ],
+            "hinglish_slot2": [
+                f"Yahan {name} par {p0 or 'service experience'} kaafi badiya raha, aur staff ki clear guidance ne poora kaam bilkul aaram se aur bina tension complete kiya.",
+                f"Shuru se {name} mein {s1 or 'hamare main option'} ka poora kaam bahut hi smooth tha, aur team ne aakhir tak kaafi polite aur helpful behaviour bhi rakha.",
+                f"Humne {name} par {p2 or 'dono options'} try kiye jo kaafi accha raha, aur calm handling ki wajah se poora process bahut easy aur reliable laga.",
+                f"Dedicated staff ne {name} mein hamari {s0 or 'har requirement'} ko bahut dhyan se samjha bhi, aur unki supportive guidance ke kaaran yahan aana sach mein accha laga.",
+                f"Quality aur coordination dono hi {name} mein kaafi badhiya hain, aur {p1 or 'yeh choice'} ke dauraan kisi tarah ki delay ya confusion bilkul nahi lagi.",
+                f"Bilkul {name} par {s2 or 'hamara selected option'} lena ekdam sahi decision tha, kyunki poori team kaafi attentive thi aur har detail clearly aur calmly explain bhi ki.",
+                f"Organized tarike se {name} mein {p0 or 'hamara poora kaam'} aaram se poora hua, aur staff ka respectful behaviour poori visit ko kaafi comfortable aur easy banata hai.",
+                f"Supportive team ki wajah se {name} par yeh {s1 or 'regular kaam'} kaafi tez aur bahut smooth raha, aur final results bhi kaafi consistent aur accha laga.",
+                f"Poori team ke saath {name} par {p2 or 'selected services'} mein staff ka patience aur clear communication kaafi pasand aaya, jo yahan ka bharosa badhata hai.",
             ],
         }
-    options = fallbacks.get((language or "english").lower(), fallbacks['english'])
+
+    if slot_index in (0, 1, 2):
+        key = ("english_slot1", "hinglish_slot2", "english_slot3")[slot_index]
+    elif (language or "").lower() == "hinglish":
+        key = "hinglish_slot2"
+    else:
+        key = "english_slot1" if (index % 2 == 0) else "english_slot3"
+
+    options = pools[key]
     return options[index % len(options)]
 
 async def generate_reviews(
@@ -764,42 +999,42 @@ async def generate_reviews(
     _rand_seed = random.randint(1000, 9999)
 
     _openers = [
-        "Walked in without expectations",
-        "Heard about this place from a friend",
-        "Tried this on a whim",
-        "Been meaning to visit for a while",
-        "Stopped by after work",
-        "Came here after a long time",
-        "First time visiting",
-        "Was passing by and decided to check it out",
-        "My colleague suggested this place",
-        "Visited on a lazy Sunday",
+        "Open with a concise first impression of service quality",
+        "Begin directly with the main item or service tried",
+        "Lead with staff attentiveness in one grounded sentence",
+        "Start casually with an understated positive observation",
+        "State what stood out most in crisp, matter-of-fact wording",
+        "Begin from a practical customer perspective with zero hype",
+        "Open with a direct note on clarity and handling",
+        "Frame the first line around everyday overall value",
     ]
     _storyteller_contexts_food = [
-        "anniversary dinner", "birthday celebration", "team lunch",
-        "date night", "family outing", "friend's get-together",
-        "office party", "cousin's visit", "college reunion", "casual hangout"
+        "conversational flow focused on dish preparation and service",
+        "balanced note pairing one dish with attentive table staff",
+        "casual phrasing highlighting freshness and steady pacing",
+        "direct recommendation focused on flavour consistency",
+        "short two-sentence reaction covering service and value",
     ]
     _storyteller_contexts_nonfood_default = [
-        "on a friend's recommendation",
-        "after seeing their reviews online",
-        "while looking for a reliable place nearby",
-        "for a regular requirement",
-        "on a colleague's suggestion",
+        "direct note focused on staff responsiveness",
+        "balanced comment pairing service handling and outcome",
+        "short realistic take on clarity and reliability",
+        "calm recommendation grounded in overall assistance",
+        "plain-spoken reaction highlighting smooth coordination",
     ]
     _minor_issues_food = [
-        "parking was a bit of a hassle",
-        "the wait was slightly long",
-        "it was quite crowded when we went",
-        "the queue was longer than expected",
-        "had to wait a bit for the order",
+        "parking took a little effort to find",
+        "the counter felt slightly busy",
+        "the queue moved a bit slowly",
+        "it felt somewhat crowded inside",
+        "service pacing could be slightly quicker",
     ]
     _minor_issues_nonfood = [
-        "parking was a bit of a hassle",
-        "initial response took a little longer than expected",
-        "it was quite busy when we visited",
-        "took a little longer than usual to be attended to",
-        "the queue was longer than expected",
+        "parking took a little effort to find",
+        "initial response felt slightly slow",
+        "the counter felt somewhat busy",
+        "attendance took a little extra patience",
+        "the queue moved a bit slowly",
     ]
 
     _negative_experiences_food = [
@@ -849,110 +1084,102 @@ async def generate_reviews(
 
     if cat_ctx["place_word"] == "firm":
         _storyteller_contexts = [
-            "to get my ITR filed",
-            "for GST registration for my new business",
-            "on a colleague's recommendation",
-            "for tax consultation before financial year end",
-            "to sort out my company registration",
-            "after seeing their reviews online",
-            "for my father's income tax matters",
+            "clear guidance on return filing",
+            "step-by-step compliance assistance",
+            "responsive advisory support",
+            "organized handling of tax queries",
+            "straightforward documentation support",
         ]
     elif cat_ctx["place_word"] == "institute":
         _storyteller_contexts = [
-            "after joining their batch this semester",
-            "on my friend's recommendation",
-            "to prepare for competitive exams",
-            "after comparing multiple coaching centers",
-            "for my younger sibling's admission",
-            "to improve my weak subjects",
-            "after seeing their results online",
+            "clear concept explanation by faculty",
+            "structured doubt resolution",
+            "supportive teaching pace",
+            "regular practice guidance",
+            "organized classroom support",
         ]
     elif cat_ctx["place_word"] == "clinic":
         _storyteller_contexts = [
-            "on a family member's recommendation",
-            "for a routine checkup",
-            "after searching online",
-            "for a second opinion",
-            "on my colleague's suggestion",
+            "attentive listening during consultation",
+            "organized front-desk scheduling",
+            "calm waiting area and clear guidance",
+            "respectful communication from staff",
+            "smooth check-in and polite handling",
         ]
     elif cat_ctx["place_word"] == "agency" and "real estate" in category.lower().replace("_", " "):
         _storyteller_contexts = [
-            "to buy a new flat",
-            "while looking for a rental property",
-            "for a commercial space lease",
-            "on a friend's recommendation for property investment",
-            "to sell our old property",
-            "for a site visit",
-            "after seeing their property listings online",
+            "transparent walkthrough of property details",
+            "patient site visit coordination",
+            "clear explanation of paperwork",
+            "prompt responses during shortlisting",
+            "organized property guidance",
         ]
     elif cat_ctx["place_word"] == "salon":
         _storyteller_contexts = [
-            "ahead of a family function this weekend",
-            "for my regular grooming session",
-            "on a friend's recommendation",
-            "after seeing their styling work online",
-            "for a haircut and cleanup before an event",
+            "attentive styling consultation",
+            "consistent grooming finish",
+            "calm chairside care",
+            "neat handling and steady pacing",
+            "comfortable salon coordination",
         ]
     elif cat_ctx["place_word"] == "spa":
         _storyteller_contexts = [
-            "after a hectic work week",
-            "for a weekend relaxation session",
-            "on a friend's recommendation",
-            "as a relaxing break",
-            "after reading good reviews online",
+            "unhurried therapy pacing",
+            "calm atmosphere and polite staff",
+            "attentive comfort throughout the session",
+            "steady pressure and smooth coordination",
+            "peaceful setting and respectful care",
         ]
     elif cat_ctx["place_word"] == "gym":
         _storyteller_contexts = [
-            "to restart my fitness routine",
-            "on a colleague's recommendation",
-            "while looking for a gym near home",
-            "to stay consistent with workouts",
-            "after trying a trial session",
+            "steady guidance from floor trainers",
+            "well-kept workout stations",
+            "structured routine support",
+            "smooth session pacing",
+            "supportive training environment",
         ]
     elif cat_ctx["place_word"] == "hotel":
         _storyteller_contexts = [
-            "during a weekend family trip",
-            "on a business trip to the city",
-            "for a short stay",
-            "while attending a family event nearby",
-            "after reading positive reviews online",
+            "smooth check-in and room upkeep",
+            "courteous front-desk support",
+            "comfortable stay and prompt housekeeping",
+            "quiet rooms and helpful staff",
+            "well-coordinated hospitality",
         ]
     elif cat_ctx["place_word"] in ("store", "mart") and "jewellery" not in category.lower():
         _storyteller_contexts = [
-            "for weekend shopping",
-            "while picking up daily essentials",
-            "on a neighbour's recommendation",
-            "after spotting the store nearby",
-            "for family shopping",
+            "helpful staff assistance at the counter",
+            "neat shelf organization and fair pricing",
+            "quick billing and smooth browsing",
+            "consistent product availability",
+            "polite guidance while choosing items",
         ]
 
     if cat_ctx["place_word"] == "store" and "jewellery" in category.lower():
         _storyteller_contexts = [
-            "for my sister's wedding shopping",
-            "to buy bridal jewellery for my own wedding",
-            "for an engagement ceremony",
-            "on a family member's recommendation",
-            "for festive season shopping",
-            "to get a customized jewellery set made",
-            "after seeing their designs online",
+            "patient assistance while comparing designs",
+            "detailed craftsmanship display",
+            "helpful counter guidance on styling options",
+            "calm browsing and neat presentation",
+            "transparent explanation of design choices",
         ]
 
     if cat_ctx["place_word"] == "salon":
         _openers = [
-            "Finally got the haircut I always wanted...",
-            "The stylist really understood what I was looking for...",
-            "Such a clean and relaxing atmosphere...",
-            "Everyone noticed the change after my visit...",
-            "Great quality at a very reasonable price..."
+            "Open with precision of the styling outcome without hype",
+            "Start by noting how clearly staff understood preferences",
+            "Begin with a calm observation about studio comfort",
+            "Lead with neat execution and attentive grooming care",
+            "Open with practical satisfaction on styling and service",
         ]
 
     if cat_ctx["place_word"] == "gym":
         _openers = [
-            "This gym genuinely changed my fitness routine...",
-            "The trainers here actually push you in the right way...",
-            "Clean equipment, proper AC, no overcrowding...",
-            "The energy and crowd here keeps you motivated...",
-            "Visible results within weeks of joining..."
+            "Open with consistent training guidance in practical wording",
+            "Begin by noting helpful trainer support without exaggeration",
+            "Lead with well-kept workout setup and smooth flow",
+            "Start casually about comfortable environment and pacing",
+            "Open with straightforward satisfaction about equipment and coaching",
         ]
 
     _r1_opener = random.choice(_openers)
@@ -1017,7 +1244,7 @@ async def generate_reviews(
     _minor_imperfection_line = ""
     if overall_rating <= 4:
         _minor_imperfection_line = (
-            "\n- Waiting time context: around 10 minutes — mention naturally in 1 review as a minor imperfection"
+            "\n- Waiting time context: a slightly busy counter and short wait — mention naturally in 1 review as a minor imperfection"
             if not _is_nonfood_cat
             else f"\n- Minor imperfection context: {random.choice(_minor_issues_nonfood)} — mention naturally in 1 review"
         )
@@ -1038,7 +1265,7 @@ async def generate_reviews(
         else ""
     )
     user_prompt = f"""Business: {business_name} | Category: {effective_category}{category_detail_line}{location_block}
-- Selected services/items (mention at least 1 naturally in EACH review, vary phrasing): {services_str}
+- Selected services/items (mention 1-2 naturally per review; cover different items across the 3 reviews, never list 3+ in one review): {services_str}
 - Session (do not output): {session_id} | Rating: {overall_rating}/5
 - Value perception: {value_perception if value_perception else "not specified"} (mention in max 1 review if specified)
 {rating_instruction}{_minor_imperfection_line}
@@ -1054,6 +1281,7 @@ SEEDS ({_timestamp}-{_rand_seed}):
 RULES:
 - Each review 25-35 words, max 3 short lines, one idea per review, no filler/intro/outro.
 - {slots_rule} (strict language purity).
+- Items: mention 1-2 selected items per review (never more than 2) and cover different items across the 3 reviews.
 - {location_rule_text}
 - 1 soft category keyword per review (no stuffing, no repeated exact phrase, no "best X in Y"); human tone always wins.
 - Business name max 2; no duplicate starting words or structures.
@@ -1072,6 +1300,12 @@ RULES:
     _biz_name_re = _build_location_regex(business_name)
     _city_re = _build_location_regex(business_location)
     _area_re = _build_location_regex(business_area)
+    _supplied_facts_blob = " ".join(
+        [business_name or "", effective_category or "", category_label or "", *(items_list or [])]
+    ).lower()
+    _lang_scrub_patterns = _build_supplied_term_scrub_patterns(
+        [business_name or "", business_location, business_area, *(items_list or [])]
+    )
 
     def _norm_review(text_val: str) -> str:
         return " ".join(text_val.lower().split())
@@ -1117,14 +1351,21 @@ RULES:
         f_reason = getattr(c0, "finish_reason", None) if c0 else None
         return (raw.strip() if isinstance(raw, str) else ""), f_reason
 
+    generation_deadline = _monotonic_now() + _get_review_time_budget_seconds()
+
     for attempt in range(max_retries):
         missing_indices = [i for i, v in enumerate(accepted_slots) if v is None]
         if not missing_indices:
             break
+        remaining_budget = generation_deadline - _monotonic_now()
+        if remaining_budget <= 0:
+            print(f"[DEBUG] Review generation time budget exhausted after {attempts_used} attempts")
+            attempt_reject_entries.append("time_budget_exceeded")
+            last_reject_reason = last_reject_reason or "time_budget_exceeded"
+            break
         attempts_used += 1
         attempt_reasons: list[str] = []
         attempt_prompt = _build_attempt_prompt(attempt)
-        request_max_tokens = 660
         primary_model = (os.environ.get("REVIEW_MODEL_PRIMARY") or DEFAULT_REVIEW_MODEL_PRIMARY).strip()
         fallback_model = (os.environ.get("REVIEW_MODEL_FALLBACK") or DEFAULT_REVIEW_MODEL_FALLBACK).strip()
         deepinfra_key = (os.environ.get("DEEPINFRA_API_KEY") or "").strip()
@@ -1138,42 +1379,78 @@ RULES:
             primary_succeeded = False
 
             if deepinfra_key:
-                try:
-                    di_client = _get_deepinfra_client(deepinfra_key)
-                    di_kwargs = {
-                        "model": primary_model,
-                        "messages": messages_payload,
-                        "temperature": _resolve_review_temperature(primary_model),
-                        "max_tokens": request_max_tokens,
-                        "timeout": 15.0,
-                    }
-                    if _supports_reasoning_effort(primary_model):
-                        di_kwargs["reasoning_effort"] = "low"
-                    di_resp = await asyncio.to_thread(di_client.chat.completions.create, **di_kwargs)
-                    text, finish_reason = _extract_choice_content(di_resp)
-                    if text:
-                        primary_succeeded = True
-                    else:
-                        print(f"[DEBUG] Primary model returned empty text (finish_reason={finish_reason}); failing over to {fallback_model}")
-                        attempt_reasons.append(f"primary_empty:{finish_reason or 'none'}")
-                except Exception as primary_err:
-                    print(f"[DEBUG] Primary model failed ({primary_model}): {primary_err}; failing over to {fallback_model}")
-                    attempt_reasons.append("primary_error")
+                if _monotonic_now() < PRIMARY_CIRCUIT_OPEN_UNTIL:
+                    cb_reason = PRIMARY_CIRCUIT_REASON or "open"
+                    print(f"[DEBUG] Primary circuit open ({cb_reason}); skipping {primary_model} to {fallback_model}")
+                    attempt_reasons.append(f"primary_circuit_open:{cb_reason}")
+                else:
+                    try:
+                        rem_di = generation_deadline - _monotonic_now()
+                        if rem_di <= 0:
+                            attempt_reasons.append("time_budget_exceeded")
+                            last_reject_reason = last_reject_reason or "time_budget_exceeded"
+                            break
+                        di_timeout = min(DEFAULT_PRIMARY_TIMEOUT_SECONDS, max(1.0, rem_di))
+                        di_client = _get_deepinfra_client(deepinfra_key)
+                        di_kwargs = {
+                            "model": primary_model,
+                            "messages": messages_payload,
+                            "temperature": _resolve_review_temperature(primary_model),
+                            "max_tokens": _resolve_max_tokens(primary_model, len(missing_indices), variant_count),
+                            "timeout": di_timeout,
+                        }
+                        if _supports_reasoning_effort(primary_model):
+                            di_kwargs["reasoning_effort"] = "low"
+                        di_resp = await asyncio.wait_for(
+                            asyncio.to_thread(di_client.chat.completions.create, **di_kwargs),
+                            timeout=min(di_timeout + 0.5, max(0.5, rem_di)),
+                        )
+                        text, finish_reason = _extract_choice_content(di_resp)
+                        if text:
+                            primary_succeeded = True
+                            if finish_reason == "length":
+                                attempt_reasons.append("finish_reason_length")
+                                last_reject_reason = last_reject_reason or "finish_reason_length"
+                        else:
+                            print(f"[DEBUG] Primary model returned empty text (finish_reason={finish_reason}); failing over to {fallback_model}")
+                            attempt_reasons.append("length_limit_empty" if finish_reason == "length" else f"primary_empty:{finish_reason or 'none'}")
+                    except asyncio.TimeoutError as to_err:
+                        _trip_primary_circuit_breaker(to_err, primary_model)
+                        if generation_deadline - _monotonic_now() <= 0:
+                            print("[DEBUG] Primary model timed out at generation budget deadline; stopping retries")
+                            attempt_reasons.append("time_budget_exceeded")
+                            last_reject_reason = last_reject_reason or "time_budget_exceeded"
+                            break
+                        print(f"[DEBUG] Primary model timed out ({primary_model}); failing over to {fallback_model}")
+                        attempt_reasons.append("primary_error:timeout")
+                    except Exception as primary_err:
+                        cb_code = _trip_primary_circuit_breaker(primary_err, primary_model)
+                        print(f"[DEBUG] Primary model failed ({primary_model}, code={cb_code}); failing over to {fallback_model}")
+                        attempt_reasons.append(f"primary_error:{cb_code}" if cb_code != "error" else "primary_error")
 
             if not primary_succeeded:
                 try:
+                    rem_fb = generation_deadline - _monotonic_now()
+                    if rem_fb <= 0:
+                        attempt_reasons.append("time_budget_exceeded")
+                        last_reject_reason = last_reject_reason or "time_budget_exceeded"
+                        break
                     if client is None:
                         raise RuntimeError("GROQ_API_KEY is not configured")
+                    fb_timeout = min(DEFAULT_FALLBACK_TIMEOUT_SECONDS, max(1.0, rem_fb))
                     fb_kwargs = {
                         "model": fallback_model,
                         "messages": messages_payload,
                         "temperature": _resolve_review_temperature(fallback_model),
-                        "max_tokens": request_max_tokens,
-                        "timeout": 15.0,
+                        "max_tokens": _resolve_max_tokens(fallback_model, len(missing_indices), variant_count),
+                        "timeout": fb_timeout,
                     }
                     if _supports_reasoning_effort(fallback_model):
                         fb_kwargs["reasoning_effort"] = "low"
-                    response = await asyncio.to_thread(client.chat.completions.create, **fb_kwargs)
+                    response = await asyncio.wait_for(
+                        asyncio.to_thread(client.chat.completions.create, **fb_kwargs),
+                        timeout=max(0.5, rem_fb),
+                    )
                     text, finish_reason = _extract_choice_content(response)
                     if not text:
                         print(f"[DEBUG] Empty text returned! Finish reason: {finish_reason}, Usage: {getattr(response, 'usage', None)}")
@@ -1181,12 +1458,25 @@ RULES:
                         last_reject_reason = last_reject_reason or empty_reason
                         attempt_reasons.append(empty_reason)
                         continue
+                    if finish_reason == "length":
+                        attempt_reasons.append("finish_reason_length")
+                        last_reject_reason = last_reject_reason or "finish_reason_length"
+                except asyncio.TimeoutError:
+                    print("[DEBUG] Fallback model timed out within generation budget; stopping retries")
+                    attempt_reasons.append("time_budget_exceeded")
+                    last_reject_reason = last_reject_reason or "time_budget_exceeded"
+                    break
                 except Exception as groq_err:
                     print(f"[DEBUG] Groq API Failed: {groq_err}")
                     err_str = str(groq_err)
                     is_rate_limit = ("429" in err_str) or ("rate limit" in err_str.lower()) or ("rate_limit" in err_str.lower())
                     together_key = os.environ.get("TOGETHER_API_KEY")
                     if together_key:
+                        rem_tog = generation_deadline - _monotonic_now()
+                        if rem_tog <= 0:
+                            attempt_reasons.append("time_budget_exceeded")
+                            last_reject_reason = last_reject_reason or "time_budget_exceeded"
+                            break
                         if is_rate_limit:
                             print("[DEBUG] GROQ_429 action=together")
                         print("[DEBUG] Failing over to Together AI...")
@@ -1196,25 +1486,36 @@ RULES:
                             base_url="https://api.together.xyz/v1",
                         )
                         together_model = "meta-llama/Llama-3.3-70B-Instruct-Turbo"
-                        response = await asyncio.to_thread(
-                            together_client.chat.completions.create,
-                            model=together_model,
-                            messages=messages_payload,
-                            temperature=_resolve_review_temperature(together_model),
-                            max_tokens=request_max_tokens,
+                        response = await asyncio.wait_for(
+                            asyncio.to_thread(
+                                together_client.chat.completions.create,
+                                model=together_model,
+                                messages=messages_payload,
+                                temperature=_resolve_review_temperature(together_model),
+                                max_tokens=_resolve_max_tokens(together_model, len(missing_indices), variant_count),
+                                timeout=min(15.0, max(1.0, rem_tog)),
+                            ),
+                            timeout=max(0.5, rem_tog),
                         )
-                        text, _ = _extract_choice_content(response)
+                        text, finish_reason = _extract_choice_content(response)
                         if not text:
-                            last_reject_reason = last_reject_reason or "empty_response"
-                            attempt_reasons.append("empty_response")
+                            empty_reason = "length_limit_empty" if finish_reason == "length" else "empty_response"
+                            last_reject_reason = last_reject_reason or empty_reason
+                            attempt_reasons.append(empty_reason)
                             continue
+                        if finish_reason == "length":
+                            attempt_reasons.append("finish_reason_length")
+                            last_reject_reason = last_reject_reason or "finish_reason_length"
                     else:
                         if is_rate_limit:
                             print("[DEBUG] GROQ_429 action=wait")
-                            if attempt < max_retries - 1:
+                            rem_wait = generation_deadline - _monotonic_now()
+                            if attempt < max_retries - 1 and rem_wait > 1.0:
                                 m_wait = _re_mod.search(r"try again in\s+(\d+(?:\.\d+)?)\s*s", err_str, _re_mod.IGNORECASE)
-                                wait_secs = min(float(m_wait.group(1)), 6.0) if m_wait else 2.0
-                                await asyncio.sleep(wait_secs)
+                                raw_wait = min(float(m_wait.group(1)), 6.0) if m_wait else 2.0
+                                wait_secs = min(raw_wait, rem_wait - 1.0)
+                                if wait_secs > 0:
+                                    await asyncio.sleep(wait_secs)
                         raise groq_err
 
             import re
@@ -1235,13 +1536,18 @@ RULES:
 
             cleaned = [v.strip() for v in variants if isinstance(v, str) and len(v.strip()) > 10]
 
-            def _validate_candidate(raw_cand: str):
+            def _validate_candidate(raw_cand: str, target_slot_idx: int):
                 fixed_text = re.sub(r'\brestaurant\b', _place, raw_cand, flags=re.IGNORECASE)
                 if _non_dining:
                     fixed_text = re.sub(r'\bdinner kiya\b', f'{_place} visit kiya', fixed_text, flags=re.IGNORECASE)
                     fixed_text = re.sub(r'\blunch kiya\b', f'{_place} visit kiya', fixed_text, flags=re.IGNORECASE)
                     fixed_text = re.sub(r'\bdinner\b', 'visit', fixed_text, flags=re.IGNORECASE)
                     fixed_text = re.sub(r'\blunch\b', 'visit', fixed_text, flags=re.IGNORECASE)
+                if _has_abrupt_ending(fixed_text):
+                    return None, None, "abrupt_ending"
+                fixed_text = _normalize_review_typography(fixed_text)
+                if not fixed_text or len(fixed_text) <= 10:
+                    return None, None, "empty_review"
                 if any(t in fixed_text.lower() for t in _bad_tokens):
                     return None, None, "unresolved_placeholder"
                 if _food_re and _food_re.search(fixed_text):
@@ -1256,6 +1562,10 @@ RULES:
                     selected_items=items_list,
                 ):
                     return None, None, "nonfood_invented_specifics_exhausted"
+                if _has_invented_time_day_or_event(fixed_text, _supplied_facts_blob):
+                    return None, None, "invented_specific"
+                if _MENTIONS_RATING_RE.search(fixed_text):
+                    return None, None, "mentions_rating"
                 if _GENDERED_HINGLISH_RE.search(fixed_text):
                     return None, None, "gendered_hinglish_exhausted"
                 if _FEMALE_ONLY_HINGLISH_RE.search(fixed_text):
@@ -1267,6 +1577,15 @@ RULES:
                     return None, None, "abrupt_ending"
                 if _has_grammar_issue(fixed_text):
                     return None, None, "grammar_sanity_failed"
+                hindi_tokens = _count_roman_hindi_tokens(fixed_text, scrub_patterns=_lang_scrub_patterns)
+                if target_slot_idx == 1:
+                    if hindi_tokens < 3:
+                        return None, None, "wrong_language_slot"
+                else:
+                    if hindi_tokens > 0:
+                        return None, None, "wrong_language_slot"
+                if _count_mentioned_items(fixed_text, items_list) > 2:
+                    return None, None, "too_many_items"
                 has_area, has_city = _detect_location_mentions(fixed_text, _biz_name_re, _area_re, _city_re)
                 if not allow_location_mention:
                     if has_area or has_city:
@@ -1311,7 +1630,7 @@ RULES:
                 seen_norms.add(cand_norm)
 
             for slot_idx, candidate in zip(missing_indices, cleaned):
-                fixed, norm, reject_reason = _validate_candidate(candidate)
+                fixed, norm, reject_reason = _validate_candidate(candidate, slot_idx)
                 if reject_reason:
                     rejected_variant_count += 1
                     last_reject_reason = reject_reason
@@ -1323,7 +1642,7 @@ RULES:
                 open_idx = next((idx for idx in missing_indices if accepted_slots[idx] is None), None)
                 if open_idx is None:
                     break
-                fixed, norm, _reject_reason = _validate_candidate(extra_cand)
+                fixed, norm, _reject_reason = _validate_candidate(extra_cand, open_idx)
                 if fixed is None:
                     if _reject_reason:
                         rejected_variant_count += 1
@@ -1370,18 +1689,33 @@ RULES:
             if attempt_reasons:
                 attempt_reject_entries.append(f"attempt{attempts_used}=[{','.join(attempt_reasons)}]")
 
+    import inspect as _inspect_mod
+    _fb_accepts_slot = "slot_index" in _inspect_mod.signature(get_fallback_review).parameters
+
+    def _call_fallback(lang_val: str, index_val: int, slot_val: int) -> str:
+        if _fb_accepts_slot:
+            return get_fallback_review(
+                business_name,
+                lang_val,
+                index_val,
+                selected_items,
+                rating=overall_rating,
+                slot_index=slot_val,
+            )
+        return get_fallback_review(business_name, lang_val, index_val, selected_items, rating=overall_rating)
+
     fb_offset_base = len(prev_list)
     for idx in range(variant_count):
         if accepted_slots[idx] is None:
             lang = 'hinglish' if idx == 1 else 'english'
             chosen_fb = None
-            for offset in range(5):
-                candidate_fb = get_fallback_review(business_name, lang, fb_offset_base + idx + offset, selected_items, rating=overall_rating)
+            for offset in range(9):
+                candidate_fb = _call_fallback(lang, fb_offset_base + idx + offset, idx)
                 if _norm_review(candidate_fb) not in seen_norms:
                     chosen_fb = candidate_fb
                     break
             if chosen_fb is None:
-                chosen_fb = get_fallback_review(business_name, lang, fb_offset_base + idx, selected_items, rating=overall_rating)
+                chosen_fb = _call_fallback(lang, fb_offset_base + idx, idx)
             accepted_slots[idx] = chosen_fb
             seen_norms.add(_norm_review(chosen_fb))
             fallback_used_count += 1
@@ -1389,9 +1723,10 @@ RULES:
     safe_reviews = []
     for idx, rev in enumerate(accepted_slots[:variant_count]):
         lang = 'hinglish' if idx == 1 else 'english'
-        trimmed_rev, _ = _truncate_to_last_sentence(rev or "", max_words=40)
+        normalized_rev = _normalize_review_typography(rev or "")
+        trimmed_rev, _ = _truncate_to_last_sentence(normalized_rev, max_words=40)
         if not trimmed_rev:
-            trimmed_rev = get_fallback_review(business_name, lang, idx, selected_items, rating=overall_rating)
+            trimmed_rev = _normalize_review_typography(_call_fallback(lang, idx, idx))
         safe_reviews.append(trimmed_rev)
     final_reviews = safe_reviews
     soft_hits = sum(slot_soft_hits)

@@ -25,22 +25,23 @@ def _mock_groq_response(payload_text: str):
 class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         maps_lookup.reset_lookup_state()
+        groq_service._reset_primary_circuit_breaker()
 
     async def test_invented_specifics_coaching_mock_tests_labs_and_time_retried(self):
         # 1) Coaching review with "mock tests" or "practical labs" retries, clean review on retry 2 passes
         bad_mock_tests = (
             '["Great NEET coaching with regular mock tests and clear concepts.", '
-            '"NEET preparation kaafi helpful rahi with supportive faculty.", '
+            '"NEET preparation kaafi helpful rahi aur guidance bhi acchi hai.", '
             '"Structured teaching and regular doubt clearing for NEET students."]'
         )
         bad_labs = (
             '["Good NEET classes and practical labs for extra practice.", '
-            '"NEET preparation kaafi helpful rahi with supportive faculty.", '
+            '"NEET preparation kaafi helpful rahi aur guidance bhi acchi hai.", '
             '"Structured teaching and regular doubt clearing for NEET students."]'
         )
         clean_coaching = (
             '["Clear concepts and supportive teachers for our NEET batch.", '
-            '"NEET ka syllabus kaafi ache se cover hua aur faculty helpful hai.", '
+            '"NEET ka syllabus kaafi ache se cover hua aur faculty bhi helpful hai.", '
             '"Structured teaching and regular doubt clearing for NEET students."]'
         )
         with patch.object(
@@ -111,7 +112,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         # Allowed on first attempt when selected_items is "Gold Chain"
         allowed_gold = (
             '["Loved the Gold Chain collection and helpful staff at this store.", '
-            '"Gold Chain ka finish aur design pasand aaya.", '
+            '"Gold Chain ka finish aur design kaafi pasand aaya.", '
             '"Polite staff guided us well while picking a Gold Chain."]'
         )
         with patch.object(
@@ -163,8 +164,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # House of Aadayein exact variants pass on first try
         aadayein_reviews = (
-            '["Stopped by after work, I was pleasantly surprised by the friendly staff who guided me through a wide range of Hand Bags.", '
-            '"After seeing their designs online, maine ek stylish Hand Bag kharidi, jo perfectly matches my daily outfits.", '
+            '["Stopped by, and the friendly staff guided me through a wide range of Hand Bags.", '
+            '"Inki designs kaafi achhi hain aur maine ek stylish Hand Bag bhi kharidi, jo match karti hai.", '
             '"Warm staff and thoughtful collection of Hand Bags for everyday styling."]'
         )
         with patch.object(
@@ -196,7 +197,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         )
         neutral_ok = (
             '["Helpful staff and clear guidance for NEET prep.", '
-            '"NEET preparation ke liye dubara yahan aana pasand hoga.", '
+            '"NEET preparation ke liye dubara yahan aana pasand hoga aur guidance kaafi accha hai.", '
             '"Consistent classes and good atmosphere for NEET."]'
         )
         with patch.object(
@@ -217,7 +218,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Exhausting all 3 retries with "chahunga" returns fallback
         bad_chahunga = (
-            '["Staff response slow raha during NEET enquiry.", '
+            '["Staff response stayed slow during NEET enquiry.", '
             '"Poor communication ki wajah se dobara nahi lena chahunga.", '
             '"Disorganised scheduling for NEET students."]'
         )
@@ -240,7 +241,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             res_fb,
             [
-                "Staff response slow raha during NEET enquiry.",
+                "Staff response stayed slow during NEET enquiry.",
                 "Fallback neutral review",
                 "Disorganised scheduling for NEET students.",
             ],
@@ -381,7 +382,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             '"Agli baar bhi yahan zaroor aaungi NEET batch ke liye.", '
             '"Original clean NEET review three with great clarity."]'
         )
-        replacement_one = '["Replaced second slot NEET review without gendered ending."]'
+        replacement_one = '["NEET preparation ke liye dubara yahan aana pasand hoga aur guidance kaafi accha hai."]'
 
         def fake_partial(**kwargs):
             prompts_seen.append(kwargs["messages"][1]["content"])
@@ -403,14 +404,14 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertIn("only 1 new replacement", prompts_seen[1].lower())
         self.assertIn("Original clean NEET review one from student.", res)
         self.assertIn("Original clean NEET review three with great clarity.", res)
-        self.assertIn("Replaced second slot NEET review without gendered ending.", res)
+        self.assertIn("NEET preparation ke liye dubara yahan aana pasand hoga aur guidance kaafi accha hai.", res)
         self.assertEqual(len(res), 3)
         self.assertEqual(len(set(res)), 3)
 
         # 2) If that 1 bad slot keeps failing across 2 extra attempts, ONLY that 1 slot uses fallback
         attempt1_one_bad_mock = (
             '["Original one for NEET coaching here.", '
-            '"NEET ka syllabus kaafi accha tha.", '
+            '"NEET ka syllabus aur notes kaafi accha tha.", '
             '"Original three with mock tests invention."]'
         )
         still_bad = '["Still inventing mock tests on retry."]'
@@ -435,7 +436,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(res_partial_fb), 3)
         self.assertEqual(len(set(res_partial_fb)), 3)
         self.assertEqual(res_partial_fb[0], "Original one for NEET coaching here.")
-        self.assertEqual(res_partial_fb[1], "NEET ka syllabus kaafi accha tha.")
+        self.assertEqual(res_partial_fb[1], "NEET ka syllabus aur notes kaafi accha tha.")
         self.assertNotIn("mock tests", res_partial_fb[2].lower())
 
         # 3) All 3 bad on all 3 attempts still returns 3 valid non-duplicate items
@@ -465,7 +466,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         # Soft hits ("lightweight design", "handcrafted") pass on 1 call and never reject
         soft_only = (
             '["Loved the lightweight design of this Hand Bag at the store.", '
-            '"Each handcrafted piece looks elegant for daily styling.", '
+            '"Har handcrafted piece kaafi elegant aur badhiya hai daily styling ke liye.", '
             '"Warm staff helped us browse the Hand Bag collection."]'
         )
         with patch.object(
@@ -488,12 +489,12 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         # Hard words ("metallic trim" and "gold chain") are rejected unless in selected_items
         hard_attempt = (
             '["Sleek Clutch with shiny metallic trim at this store.", '
-            '"Also saw a classic gold chain near the Clutch counter.", '
+            '"Yahan bhi gold chain aur Clutch counter kaafi accha tha.", '
             '"Helpful staff and neat Clutch display at the store."]'
         )
         clean_replacements = (
             '["Sleek Clutch with neat stitching and modern look at this store.", '
-            '"Pretty Clutch finish and warm service at the counter."]'
+            '"Clutch ka finish aur warm service yahan kaafi badhiya hai."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -517,7 +518,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         # Gold allowed when selected_items contains "Gold Chain"
         allowed_gold_pair = (
             '["Lovely Gold Chain designs and attentive service at the store.", '
-            '"Gold Chain craftsmanship and staff behaviour impressed us.", '
+            '"Yahan Gold Chain ka design aur staff behaviour kaafi badhiya hai.", '
             '"Clean display and warm guidance while picking a Gold Chain."]'
         )
         with patch.object(
@@ -758,7 +759,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         # Positive 2: object-feminine "Hand Bag kharidi ... match karti hai" stays allowed
         ok_aadayein = (
             '["Helpful staff showed a curated Hand Bag selection today.", '
-            '"Maine ek Hand Bag kharidi, jo daily outfits ke saath match karti hai.", '
+            '"Maine ek Hand Bag kharidi, jo daily outfits ke saath match karti hai aur kaafi badhiya bhi hai.", '
             '"Clean display and polite guidance while picking a Hand Bag."]'
         )
         with patch.object(
@@ -1092,7 +1093,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 selected_items=["Haircut"],
                 plan="basic",
             )
-        self.assertEqual(captured_kwargs.get("max_tokens"), 660)
+        self.assertEqual(captured_kwargs.get("max_tokens"), 1400)
         self.assertEqual(mock_sleep.call_count, 2)
         mock_sleep.assert_has_calls([call(6.0), call(6.0)])
         mock_alert.assert_called_once()
@@ -1187,24 +1188,35 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertIn("length_limit_empty", mock_len_log.call_args.args[3])
         self.assertIn("attempts=3", mock_len_log.call_args.args[3])
 
-    def test_fallback_pools_pass_all_validators_and_tiers(self):
+    async def test_fallback_pools_pass_all_validators_and_tiers(self):
         food_re_nonfood = groq_service._get_food_retry_regex("salon")
+        items = ["Haircut", "Styling", "Spa"]
+        scrub_pats = groq_service._build_supplied_term_scrub_patterns(["Glow Salon", *items])
+
         for rating in (2, 5):
-            for lang in ("english", "hinglish"):
+            for slot_idx in (0, 1, 2):
+                lang = "hinglish" if slot_idx == 1 else "english"
                 seen_no_item = set()
                 seen_with_item = set()
-                for idx in range(5):
+                seen_openings = set()
+                for idx in range(9):
                     fb_no_item = groq_service.get_fallback_review(
-                        "Glow Salon", lang, idx, selected_items=None, rating=rating
+                        "Glow Salon", lang, idx, selected_items=None, rating=rating, slot_index=slot_idx
                     )
                     fb_with_item = groq_service.get_fallback_review(
-                        "Glow Salon", lang, idx, selected_items=["Haircut", "Styling", "Spa"], rating=rating
+                        "Glow Salon", lang, idx, selected_items=items, rating=rating, slot_index=slot_idx
                     )
                     seen_no_item.add(fb_no_item)
                     seen_with_item.add(fb_with_item)
+                    seen_openings.add(" ".join(fb_with_item.split()[:2]).lower())
 
                     for candidate in (fb_no_item, fb_with_item):
                         low = candidate.lower()
+                        words = candidate.split()
+                        self.assertGreaterEqual(len(words), 25, msg=f"{len(words)}w: {candidate}")
+                        self.assertLessEqual(len(words), 32, msg=f"{len(words)}w: {candidate}")
+                        self.assertNotIn("smooth experience", low, msg=candidate)
+                        self.assertNotIn("welcoming setup", low, msg=candidate)
                         self.assertNotIn("hygiene", low, msg=candidate)
                         self.assertNotIn("cleanly", low, msg=candidate)
                         self.assertNotRegex(candidate, r"\bclean\w*\b", msg=candidate)
@@ -1221,24 +1233,57 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                                 is_nonfood_cat=True,
                                 business_name="Glow Salon",
                                 category_label="",
-                                selected_items=["Haircut", "Styling", "Spa"],
+                                selected_items=items,
                             ),
                             [],
                             msg=candidate,
                         )
+                        self.assertFalse(groq_service._has_invented_time_day_or_event(candidate, "glow salon haircut styling spa"), msg=candidate)
+                        self.assertIsNone(groq_service._MENTIONS_RATING_RE.search(candidate), msg=candidate)
                         self.assertIsNone(groq_service._GENDERED_HINGLISH_RE.search(candidate), msg=candidate)
                         self.assertIsNone(groq_service._FEMALE_ONLY_HINGLISH_RE.search(candidate), msg=candidate)
                         self.assertFalse(groq_service._has_abrupt_ending(candidate), msg=candidate)
+                        self.assertFalse(groq_service._has_grammar_issue(candidate), msg=candidate)
                         self.assertIsNone(groq_service._RELATIVE_STORY_RE.search(candidate), msg=candidate)
+                        hi_cnt = groq_service._count_roman_hindi_tokens(candidate, scrub_patterns=scrub_pats)
+                        if slot_idx == 1:
+                            self.assertGreaterEqual(hi_cnt, 3, msg=candidate)
+                        else:
+                            self.assertEqual(hi_cnt, 0, msg=candidate)
 
                     self.assertNotIn("haircut", fb_no_item.lower())
-                    self.assertTrue(
-                        any(w in fb_with_item.lower() for w in ("haircut", "styling", "spa")),
-                        msg=fb_with_item,
-                    )
+                    item_cnt = groq_service._count_mentioned_items(fb_with_item, items)
+                    self.assertGreaterEqual(item_cnt, 1, msg=fb_with_item)
+                    self.assertLessEqual(item_cnt, 2, msg=fb_with_item)
 
-                self.assertEqual(len(seen_no_item), 5)
-                self.assertEqual(len(seen_with_item), 5)
+                self.assertEqual(len(seen_no_item), 9)
+                self.assertEqual(len(seen_with_item), 9)
+                self.assertEqual(len(seen_openings), 9)
+
+            # Pass every template (0..8) end-to-end through generate_reviews's real _validate_candidate pipeline
+            for idx in range(9):
+                import json as _json
+                triple = [
+                    groq_service.get_fallback_review("Glow Salon", "english", idx, items, rating=rating, slot_index=0),
+                    groq_service.get_fallback_review("Glow Salon", "hinglish", idx, items, rating=rating, slot_index=1),
+                    groq_service.get_fallback_review("Glow Salon", "english", idx, items, rating=rating, slot_index=2),
+                ]
+                with patch.object(
+                    groq_service.client.chat.completions,
+                    "create",
+                    return_value=_mock_groq_response(_json.dumps(triple)),
+                ), patch.object(groq_service, "_log_ai_event"):
+                    dbg_fb = await groq_service.generate_reviews(
+                        business_name="Glow Salon",
+                        category="salon",
+                        business_type="service",
+                        overall_rating=rating,
+                        selected_items=items,
+                        return_debug=True,
+                    )
+                self.assertEqual(dbg_fb["attempts_used"], 1, msg=dbg_fb)
+                self.assertEqual(dbg_fb["fallback_used_count"], 0, msg=dbg_fb)
+                self.assertEqual(len(dbg_fb["ai_generated_reviews"]), 3, msg=dbg_fb)
 
     def test_root_and_health_support_head_without_db_error(self):
         from fastapi.testclient import TestClient
@@ -1285,7 +1330,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 )
 
             self.assertEqual(len(res_plan), 3)
-            self.assertEqual(captured["max_tokens"], 660)
+            self.assertEqual(captured["max_tokens"], 1400)
             up_low = captured["user_prompt"].lower()
             self.assertIn(expected_len_rule, up_low)
             for stale in ("20-60", "20–60", "60 words"):
@@ -1323,7 +1368,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="basic",
             )
 
-        self.assertEqual(partial_calls, [660, 660])
+        self.assertEqual(partial_calls, [1400, 900])
         self.assertEqual(len(res_trunc), 3)
         self.assertEqual(
             res_trunc[0],
@@ -1529,9 +1574,10 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured_groq[0]["model"], "openai/gpt-oss-20b")
         self.assertEqual(captured_groq[0]["reasoning_effort"], "low")
         self.assertEqual(captured_groq[0]["temperature"], 0.95)
-        self.assertEqual(captured_groq[0]["max_tokens"], 660)
+        self.assertEqual(captured_groq[0]["max_tokens"], 1400)
 
         # Custom env overrides: gpt-oss primary gets reasoning_effort, Llama fallback does not
+        groq_service._reset_primary_circuit_breaker()
         captured_di2 = []
         captured_groq2 = []
 
@@ -2260,6 +2306,366 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(dbg_noida["attempts_used"], 1)
         self.assertEqual(dbg_noida["fallback_used_count"], 0)
+
+    async def test_max_tokens_by_model_and_finish_reason_length_logging(self):
+        class _FakeDI:
+            def __init__(self, handler):
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=handler))
+
+        seen_di_max_tokens = []
+
+        def di_gpt_oss_handler(**kwargs):
+            seen_di_max_tokens.append(kwargs.get("max_tokens"))
+            if len(seen_di_max_tokens) == 1:
+                # Truncated partial JSON with finish_reason="length" -> logs finish_reason_length + json_parse_fail
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content='["Broken truncated'), finish_reason="length")],
+                    usage=None,
+                )
+            return _mock_groq_response(
+                '["Polite staff and crisp Haircut grooming without any delay.", '
+                '"Yahan Haircut kaafi smooth raha aur staff bhi helpful hai.", '
+                '"Clean stations and steady Haircut finish at this salon."]'
+            )
+
+        with patch.dict(
+            os.environ,
+            {
+                "DEEPINFRA_API_KEY": "di-key",
+                "REVIEW_MODEL_PRIMARY": "openai/gpt-oss-120b",
+            },
+            clear=False,
+        ), patch.object(groq_service, "_get_deepinfra_client", return_value=_FakeDI(di_gpt_oss_handler)), \
+             patch.object(groq_service, "_log_ai_event") as mock_log:
+            dbg = await groq_service.generate_reviews(
+                business_name="Velvet Trim Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                return_debug=True,
+            )
+
+        self.assertEqual(seen_di_max_tokens, [1400, 1400])
+        self.assertIn("finish_reason_length", dbg["event_reason"])
+        self.assertIn("finish_reason_length", mock_log.call_args.args[3])
+
+        # Partial regeneration on gpt-oss uses max_tokens=900
+        seen_partial_tokens = []
+
+        def groq_partial_oss(**kwargs):
+            seen_partial_tokens.append(kwargs.get("max_tokens"))
+            if len(seen_partial_tokens) == 1:
+                return _mock_groq_response(
+                    '["Clean Haircut service and polite staff at this salon.", '
+                    '"Yahan Haircut kaafi accha tha aur staff bhi helpful hai.", '
+                    '"This 4-star Haircut visit left us very satisfied today."]'  # rejected by mentions_rating
+                )
+            return _mock_groq_response('["Tidy styling station and courteous Haircut service today."]')
+
+        with patch.dict(os.environ, {"DEEPINFRA_API_KEY": "", "REVIEW_MODEL_FALLBACK": "openai/gpt-oss-20b"}, clear=False), \
+             patch.object(groq_service.client.chat.completions, "create", side_effect=groq_partial_oss), \
+             patch.object(groq_service, "_log_ai_event"):
+            await groq_service.generate_reviews(
+                business_name="Velvet Trim Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+            )
+        self.assertEqual(seen_partial_tokens, [1400, 900])
+
+        # Non-reasoning Llama keeps max_tokens=660 on both full and partial calls
+        seen_llama_tokens = []
+
+        def groq_llama(**kwargs):
+            seen_llama_tokens.append(kwargs.get("max_tokens"))
+            if len(seen_llama_tokens) == 1:
+                return _mock_groq_response(
+                    '["Clean Haircut service and polite staff at this salon.", '
+                    '"Yahan Haircut kaafi accha tha aur staff bhi helpful hai.", '
+                    '"Rated 5/5 Haircut appointment at this clean studio."]'
+                )
+            return _mock_groq_response('["Prompt Haircut appointment with calm staff support."]')
+
+        with patch.dict(os.environ, {"DEEPINFRA_API_KEY": "", "REVIEW_MODEL_FALLBACK": "llama-3.3-70b-versatile"}, clear=False), \
+             patch.object(groq_service.client.chat.completions, "create", side_effect=groq_llama), \
+             patch.object(groq_service, "_log_ai_event"):
+            await groq_service.generate_reviews(
+                business_name="Velvet Trim Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+            )
+        self.assertEqual(seen_llama_tokens, [660, 660])
+
+    async def test_language_slot_typography_rating_items_invented_and_time_budget(self):
+        # 1) wrong_language_slot: English slot with Hindi ("hai") rejected; English with "the"/"me" allowed;
+        #    Hinglish slot with <3 conservative tokens rejected.
+        bad_langs = _mock_groq_response(
+            '["Good Haircut experience hai with polite staff for the me team.", '
+            '"Haircut thoda quick tha with nice team.", '
+            '"Clean studio and gentle Haircut for the busy me schedule."]'
+        )
+        fixed_langs = _mock_groq_response(
+            '["Good Haircut care with polite stylists for the whole visit.", '
+            '"Yahan Haircut kaafi smooth tha aur staff bhi badhiya hai."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[bad_langs, fixed_langs],
+        ), patch.object(groq_service, "_log_ai_event"):
+            dbg_lang = await groq_service.generate_reviews(
+                business_name="Velvet Trim Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                return_debug=True,
+            )
+        self.assertEqual(dbg_lang["attempts_used"], 2)
+        self.assertIn("slot1:wrong_language_slot", dbg_lang["event_reason"])
+        self.assertIn("slot2:wrong_language_slot", dbg_lang["event_reason"])
+        self.assertIn("Clean studio and gentle Haircut for the busy me schedule.", dbg_lang["reviews"][2])
+
+        # 2) Typography normalization (em-dash -> ", ", en/non-breaking hyphen -> "-", curly quotes -> straight, emoji stripped)
+        typo_resp = _mock_groq_response(
+            '["It\u2019s a \u201cgreat\u201d Haircut\u2011style \u2014 very\u2013calm and neat 😊.", '
+            '"Yahan ka Haircut\u2010session aur staff\u2019s guidance kaafi badhiya hai 🎉.", '
+            '"Polite team\u2014clear Haircut guidance   without   waiting 👍."]'
+        )
+        with patch.object(groq_service.client.chat.completions, "create", return_value=typo_resp), \
+             patch.object(groq_service, "_log_ai_event"):
+            res_typo = await groq_service.generate_reviews(
+                business_name="Velvet Trim Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+            )
+        self.assertEqual(res_typo[0], 'It\'s a "great" Haircut-style, very-calm and neat.')
+        self.assertEqual(res_typo[1], "Yahan ka Haircut-session aur staff's guidance kaafi badhiya hai.")
+        self.assertEqual(res_typo[2], "Polite team, clear Haircut guidance without waiting.")
+
+        # 3) mentions_rating, too_many_items (>2), invented_specific (10-minute / 2 hours / Monday / birthday unless supplied)
+        bad_checks = _mock_groq_response(
+            '["Loved the 4-star Paneer Tikka on Monday after a 10-minute wait.", '
+            '"Yahan Paneer Tikka, Dal Makhani aur Garlic Naan sab kaafi badhiya hai.", '
+            '"Celebrated birthday dinner here and Garlic Naan tasted 5 out of 5."]'
+        )
+        # Try targeted single rejections to confirm exact reason codes in event_reason
+        r_rating = _mock_groq_response(
+            '["Clean Haircut setup deserving a solid 4-star note.", '
+            '"Yahan Haircut kaafi smooth tha aur staff bhi badhiya hai.", '
+            '"Prompt Haircut care and calm styling room."]'
+        )
+        with patch.object(groq_service.client.chat.completions, "create", return_value=r_rating), \
+             patch.object(groq_service, "_log_ai_event") as m_rat:
+            await groq_service.generate_reviews("Velvet Trim Salon", "salon", 5, ["Haircut"], business_type="service")
+        self.assertIn("slot1:mentions_rating", m_rat.call_args.args[3])
+
+        r_items = _mock_groq_response(
+            '["Ordered Paneer Tikka, Dal Makhani, and Garlic Naan for dinner.", '
+            '"Yahan Paneer Tikka aur Dal Makhani kaafi badhiya tha aur service tez hai.", '
+            '"Fresh Garlic Naan arrived warm with polite table service."]'
+        )
+        with patch.object(groq_service.client.chat.completions, "create", return_value=r_items), \
+             patch.object(groq_service, "_log_ai_event") as m_itm:
+            dbg_itm = await groq_service.generate_reviews(
+                "Kesar Kitchen", "restaurant", 5, ["Paneer Tikka", "Dal Makhani", "Garlic Naan"],
+                business_type="food", return_debug=True,
+            )
+        self.assertIn("slot1:too_many_items", m_itm.call_args.args[3])
+
+        r_inv = _mock_groq_response(
+            '["Waited in a 10-minute line before Paneer Tikka was served on Monday.", '
+            '"Yahan Paneer Tikka kaafi badhiya aur tasty tha aur staff polite hai.", '
+            '"Dal Makhani tasted good for an anniversary meal."]'
+        )
+        with patch.object(groq_service.client.chat.completions, "create", return_value=r_inv), \
+             patch.object(groq_service, "_log_ai_event") as m_inv:
+            await groq_service.generate_reviews(
+                "Kesar Kitchen", "restaurant", 5, ["Paneer Tikka", "Dal Makhani"], business_type="food"
+            )
+        self.assertIn("slot1:invented_specific", m_inv.call_args.args[3])
+        self.assertIn("slot3:invented_specific", m_inv.call_args.args[3])
+
+        # 4) Time budget (~20s): if budget expires after attempt 1 accepts 2 AI slots, return immediately with fallback for slot 3
+        budget_calls = 0
+        mono_values = iter([100.0, 100.1, 100.2, 125.0])  # > 20s before attempt 2
+
+        def slow_first_attempt(**kwargs):
+            nonlocal budget_calls
+            budget_calls += 1
+            return _mock_groq_response(
+                '["Polite staff and crisp Haircut finish at Velvet Trim Salon.", '
+                '"Yahan Haircut kaafi badhiya aur smooth tha aur staff helpful hai.", '
+                '"Great 5 star Haircut visit here."]'  # Slot 3 rejected by mentions_rating
+            )
+
+        with patch.object(groq_service.client.chat.completions, "create", side_effect=slow_first_attempt), \
+             patch.object(groq_service, "_monotonic_now", side_effect=lambda: next(mono_values, 130.0)), \
+             patch.object(groq_service, "_log_ai_event") as m_budget:
+            dbg_budget = await groq_service.generate_reviews(
+                business_name="Velvet Trim Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                return_debug=True,
+            )
+        self.assertEqual(budget_calls, 1)
+        self.assertEqual(dbg_budget["attempts_used"], 1)
+        self.assertEqual(dbg_budget["fallback_used_count"], 1)
+        self.assertIn("Polite staff and crisp Haircut finish", dbg_budget["reviews"][0])
+        self.assertIn("time_budget_exceeded", m_budget.call_args.args[3])
+
+    async def test_supplied_hindi_names_scrubbed_for_english_slot_and_seeds_clean(self):
+        # 1) "Sharma Ji Ka Dhaba" / "Chai Ki Tapri" contain "Ka"/"Ki", which MUST be scrubbed before counting Hindi tokens.
+        dhaba_ok = _mock_groq_response(
+            '["Visited Sharma Ji Ka Dhaba and ordered Chai Ki Tapri with polite table staff today.", '
+            '"Yahan Sharma Ji Ka Dhaba par Dal Tadka kaafi badhiya tha aur staff bhi helpful hai.", '
+            '"Prompt service and fresh Chai Ki Tapri kept the whole table satisfied."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=dhaba_ok,
+        ), patch.object(groq_service, "_log_ai_event"):
+            dbg_dhaba = await groq_service.generate_reviews(
+                business_name="Sharma Ji Ka Dhaba",
+                category="restaurant",
+                business_type="food",
+                overall_rating=5,
+                selected_items=["Chai Ki Tapri", "Dal Tadka"],
+                city="Kota",
+                area_locality="Ki Road",
+                return_debug=True,
+            )
+        self.assertEqual(dbg_dhaba["attempts_used"], 1)
+        self.assertEqual(dbg_dhaba["fallback_used_count"], 0)
+        self.assertEqual(len(dbg_dhaba["ai_generated_reviews"]), 3)
+
+        # Un-supplied Hindi token in English slot still rejects
+        dhaba_bad = _mock_groq_response(
+            '["Sharma Ji Ka Dhaba served Chai Ki Tapri aur service was quick.", '
+            '"Yahan Sharma Ji Ka Dhaba mein Dal Tadka kaafi badhiya aur tasty tha aur log polite hain.", '
+            '"Helpful staff and fresh Chai Ki Tapri overall."]'
+        )
+        with patch.object(groq_service.client.chat.completions, "create", return_value=dhaba_bad), \
+             patch.object(groq_service, "_log_ai_event") as m_dhaba_bad:
+            await groq_service.generate_reviews(
+                business_name="Sharma Ji Ka Dhaba",
+                category="restaurant",
+                business_type="food",
+                overall_rating=5,
+                selected_items=["Chai Ki Tapri", "Dal Tadka"],
+            )
+        self.assertIn("slot1:wrong_language_slot", m_dhaba_bad.call_args.args[3])
+
+        # 2) All categories/ratings emit ZERO life-event/day/numeric-time seeds in prompt
+        forbidden_seed_terms = (
+            "after work", "anniversary", "birthday", "wedding", "engagement",
+            "reunion", "date night", "office party", "sunday", "weekend",
+            "10 minutes", "10-minute", "team lunch", "family outing", "hectic work week",
+        )
+        captured_prompts = []
+
+        def grab_prompt(**kwargs):
+            captured_prompts.append(kwargs["messages"][1]["content"])
+            return _mock_groq_response('["Bad mock tests."]')
+
+        with patch.object(groq_service.client.chat.completions, "create", side_effect=grab_prompt), \
+             patch.object(groq_service, "_log_ai_event"):
+            for cat in ("restaurant", "salon", "spa", "gym", "hotel", "jewellery", "retail", "clinic", "education", "tax / ca firm"):
+                captured_prompts.clear()
+                for _ in range(3):
+                    await groq_service.generate_reviews("Test Biz", cat, 4, ["Item One"], business_type="food" if cat == "restaurant" else "service")
+                for p_txt in captured_prompts:
+                    low_p = p_txt.lower()
+                    for term in forbidden_seed_terms:
+                        self.assertNotIn(term, low_p, msg=f"cat={cat} term={term}")
+
+    async def test_primary_8s_timeout_and_circuit_breaker_policy(self):
+        class _FakeDI:
+            def __init__(self, handler):
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=handler))
+
+        di_calls = []
+        groq_calls = []
+
+        def di_402(**kwargs):
+            di_calls.append(kwargs)
+            err = RuntimeError("Error code: 402 - insufficient balance")
+            err.status_code = 402
+            raise err
+
+        def groq_ok(**kwargs):
+            groq_calls.append(kwargs)
+            return _mock_groq_response(
+                '["Polite staff and crisp Haircut grooming at Velvet Trim Salon.", '
+                '"Yahan Haircut kaafi smooth raha aur staff bhi badhiya hai.", '
+                '"Clean styling setup and steady Haircut service without waiting."]'
+            )
+
+        now_clock = 1000.0
+        with patch.dict(os.environ, {"DEEPINFRA_API_KEY": "di-test-key"}, clear=False), \
+             patch.object(groq_service, "_get_deepinfra_client", return_value=_FakeDI(di_402)), \
+             patch.object(groq_service.client.chat.completions, "create", side_effect=groq_ok), \
+             patch.object(groq_service, "_monotonic_now", side_effect=lambda: now_clock), \
+             patch("services.email_service.send_groq_rate_limit_alert") as mock_alert, \
+             patch.object(groq_service, "_log_ai_event"):
+            # Call 1 hits 402 -> 8s timeout verified, opens circuit for 15 min (900s), sends 1 alert with NO key values
+            await groq_service.generate_reviews("Velvet Trim Salon", "salon", 5, ["Haircut"], business_type="service")
+            self.assertEqual(len(di_calls), 1)
+            self.assertEqual(di_calls[0]["timeout"], 8.0)
+            self.assertEqual(groq_calls[0]["timeout"], 15.0)
+            mock_alert.assert_called_once()
+            self.assertNotIn("di-test-key", " ".join(str(a) for a in mock_alert.call_args.args))
+
+            # Call 2 at t+300s (within 900s) -> skips DeepInfra completely (still 1 call), goes directly to Groq
+            now_clock = 1300.0
+            await groq_service.generate_reviews("Velvet Trim Salon", "salon", 5, ["Haircut"], business_type="service")
+            self.assertEqual(len(di_calls), 1)
+            self.assertEqual(len(groq_calls), 2)
+
+            # Call 3 at t+905s (after 15m cooldown) -> tries DeepInfra again, still 402, alert throttled (< 1 hour)
+            now_clock = 1905.0
+            await groq_service.generate_reviews("Velvet Trim Salon", "salon", 5, ["Haircut"], business_type="service")
+            self.assertEqual(len(di_calls), 2)
+            mock_alert.assert_called_once()
+
+        # Test 2: 429 / 5xx / Timeout opens circuit for 60s (NOT 15m) with no auth alert
+        groq_service._reset_primary_circuit_breaker()
+        di_calls.clear()
+        groq_calls.clear()
+
+        def di_timeout(**kwargs):
+            di_calls.append(kwargs)
+            raise TimeoutError("Read timed out")
+
+        now_clock = 5000.0
+        with patch.dict(os.environ, {"DEEPINFRA_API_KEY": "di-test-key"}, clear=False), \
+             patch.object(groq_service, "_get_deepinfra_client", return_value=_FakeDI(di_timeout)), \
+             patch.object(groq_service.client.chat.completions, "create", side_effect=groq_ok), \
+             patch.object(groq_service, "_monotonic_now", side_effect=lambda: now_clock), \
+             patch("services.email_service.send_groq_rate_limit_alert") as mock_alert2, \
+             patch.object(groq_service, "_log_ai_event"):
+            await groq_service.generate_reviews("Velvet Trim Salon", "salon", 5, ["Haircut"], business_type="service")
+            self.assertEqual(len(di_calls), 1)
+            mock_alert2.assert_not_called()
+
+            # At t+30s -> skipped
+            now_clock = 5030.0
+            await groq_service.generate_reviews("Velvet Trim Salon", "salon", 5, ["Haircut"], business_type="service")
+            self.assertEqual(len(di_calls), 1)
+
+            # At t+65s -> retried!
+            now_clock = 5065.0
+            await groq_service.generate_reviews("Velvet Trim Salon", "salon", 5, ["Haircut"], business_type="service")
+            self.assertEqual(len(di_calls), 2)
 
 
 if __name__ == "__main__":

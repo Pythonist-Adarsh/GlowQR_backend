@@ -221,17 +221,15 @@ class TestOnboardingPolishBackend(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("10 minutes", prompt_lower)
             self.assertNotIn("waiting time context", prompt_lower)
 
-        # Food business still receives the 10-minute waiting time context
+        # Food business receives the non-numeric busy-counter waiting time context (never "10 minutes")
         captured_food = {}
 
         def fake_create_food(**kwargs):
             captured_food["user_prompt"] = kwargs["messages"][1]["content"]
             return _mock_groq_response(
-                '["Fresh Paneer Tikka with warm service, though we waited around ten minutes.", '
-                '"Paneer Tikka kaafi tasty tha aur staff polite tha dinner ke time.", '
-                '"Good food quality overall and Paneer Tikka came out hot and crisp.", '
-                '"Paneer Tikka pasand aaya, weekend rush thoda tha par service sahi thi.", '
-                '"Nice family spot for Paneer Tikka with generous portions and clean tables."]'
+                '["Fresh Paneer Tikka with polite service, though the counter was slightly busy.", '
+                '"Paneer Tikka kaafi tasty tha aur service bhi bahut badhiya hai.", '
+                '"Good food quality overall and Paneer Tikka came out hot and crisp."]'
             )
 
         with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_create_food), \
@@ -244,7 +242,8 @@ class TestOnboardingPolishBackend(unittest.IsolatedAsyncioTestCase):
                 selected_items=["Paneer Tikka"],
                 plan="premium",
             )
-        self.assertIn("Waiting time context: around 10 minutes", captured_food["user_prompt"])
+        self.assertIn("Waiting time context: a slightly busy counter and short wait", captured_food["user_prompt"])
+        self.assertNotIn("10 minutes", captured_food["user_prompt"].lower())
 
     async def test_food_retry_filter_category_aware_hotel_spa_and_salon(self):
         # 1) Hotel allows breakfast / food / dining / taste words
