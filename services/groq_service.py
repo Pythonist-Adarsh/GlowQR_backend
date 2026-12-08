@@ -388,14 +388,14 @@ def _is_too_similar(
     threshold: float = SIMILARITY_JACCARD_THRESHOLD,
     ngram_size: int = SIMILARITY_NGRAM_SIZE,
 ) -> bool:
-    """Reject exact match, any 6-word consecutive overlap, or stopword-filtered Jaccard >= threshold."""
+    """Reject exact match, any 6-word stopword-removed overlap, or stopword-filtered Jaccard >= threshold."""
     if not candidate_norm:
         return False
-    cand_words = candidate_norm.split()
-    cand_content = {w for w in cand_words if w not in _SIMILARITY_STOPWORDS}
+    cand_filtered = [w for w in candidate_norm.split() if w not in _SIMILARITY_STOPWORDS]
+    cand_content = set(cand_filtered)
     cand_ngrams = (
-        {tuple(cand_words[i:i + ngram_size]) for i in range(len(cand_words) - ngram_size + 1)}
-        if len(cand_words) >= ngram_size
+        {tuple(cand_filtered[i:i + ngram_size]) for i in range(len(cand_filtered) - ngram_size + 1)}
+        if len(cand_filtered) >= ngram_size
         else set()
     )
 
@@ -404,11 +404,14 @@ def _is_too_similar(
             continue
         if candidate_norm == ref_norm:
             return True
-        ref_words = ref_norm.split()
-        if cand_ngrams and len(ref_words) >= ngram_size:
-            if any(tuple(ref_words[i:i + ngram_size]) in cand_ngrams for i in range(len(ref_words) - ngram_size + 1)):
+        ref_filtered = [w for w in ref_norm.split() if w not in _SIMILARITY_STOPWORDS]
+        if cand_ngrams and len(ref_filtered) >= ngram_size:
+            if any(
+                tuple(ref_filtered[i:i + ngram_size]) in cand_ngrams
+                for i in range(len(ref_filtered) - ngram_size + 1)
+            ):
                 return True
-        ref_content = {w for w in ref_words if w not in _SIMILARITY_STOPWORDS}
+        ref_content = set(ref_filtered)
         if cand_content and ref_content:
             union_len = len(cand_content | ref_content)
             if union_len > 0 and (len(cand_content & ref_content) / union_len) >= threshold:
@@ -1026,6 +1029,7 @@ RULES:
     rejected_variant_count = 0
     fallback_used_count = 0
     last_reject_reason = None
+    attempt_reject_entries: list[str] = []
 
     def _build_attempt_prompt(attempt_idx: int) -> str:
         missing_idxs = [i for i, v in enumerate(accepted_slots) if v is None]
@@ -1059,6 +1063,7 @@ RULES:
         if not missing_indices:
             break
         attempts_used += 1
+        attempt_reasons: list[str] = []
         attempt_prompt = _build_attempt_prompt(attempt)
         request_max_tokens = 660
         primary_model = (os.environ.get("REVIEW_MODEL_PRIMARY") or DEFAULT_REVIEW_MODEL_PRIMARY).strip()
@@ -1091,8 +1096,10 @@ RULES:
                         primary_succeeded = True
                     else:
                         print(f"[DEBUG] Primary model returned empty text (finish_reason={finish_reason}); failing over to {fallback_model}")
+                        attempt_reasons.append(f"primary_empty:{finish_reason or 'none'}")
                 except Exception as primary_err:
                     print(f"[DEBUG] Primary model failed ({primary_model}): {primary_err}; failing over to {fallback_model}")
+                    attempt_reasons.append("primary_error")
 
             if not primary_succeeded:
                 try:
@@ -1111,9 +1118,9 @@ RULES:
                     text, finish_reason = _extract_choice_content(response)
                     if not text:
                         print(f"[DEBUG] Empty text returned! Finish reason: {finish_reason}, Usage: {getattr(response, 'usage', None)}")
-                        last_reject_reason = last_reject_reason or (
-                            "length_limit_empty" if finish_reason == "length" else "empty_response"
-                        )
+                        empty_reason = "length_limit_empty" if finish_reason == "length" else "empty_response"
+                        last_reject_reason = last_reject_reason or empty_reason
+                        attempt_reasons.append(empty_reason)
                         continue
                 except Exception as groq_err:
                     print(f"[DEBUG] Groq API Failed: {groq_err}")
@@ -1138,6 +1145,7 @@ RULES:
                         text, _ = _extract_choice_content(response)
                         if not text:
                             last_reject_reason = last_reject_reason or "empty_response"
+                            attempt_reasons.append("empty_response")
                             continue
                     else:
                         if is_rate_limit:
@@ -1161,6 +1169,8 @@ RULES:
             except Exception as e:
                 print(f"Failed to parse JSON from Groq: {e}\nRaw Text: {text}")
                 variants = []
+                attempt_reasons.append("json_parse_fail")
+                last_reject_reason = last_reject_reason or "json_parse_fail"
 
             cleaned = [v.strip() for v in variants if isinstance(v, str) and len(v.strip()) > 10]
 
@@ -1231,6 +1241,7 @@ RULES:
                 if reject_reason:
                     rejected_variant_count += 1
                     last_reject_reason = reject_reason
+                    attempt_reasons.append(f"slot{slot_idx + 1}:{reject_reason}")
                     continue
                 _accept_into_slot(slot_idx, fixed, norm)
 
@@ -1240,6 +1251,10 @@ RULES:
                     break
                 fixed, norm, _reject_reason = _validate_candidate(extra_cand)
                 if fixed is None:
+                    if _reject_reason:
+                        rejected_variant_count += 1
+                        last_reject_reason = _reject_reason
+                        attempt_reasons.append(f"slot{open_idx + 1}:{_reject_reason}")
                     continue
                 _accept_into_slot(open_idx, fixed, norm)
 
@@ -1259,9 +1274,12 @@ RULES:
                     slot_soft_hits[last_idx] = 0
                     rejected_variant_count += 1
                     last_reject_reason = "missing_selected_item"
+                    attempt_reasons.append(f"slot{last_idx + 1}:missing_selected_item")
 
         except Exception as e:
             print(f"Groq error: {e}")
+            err_reason = "api_error" if ("groq_err" in locals() or "429" in str(e)) else "total_failure"
+            attempt_reasons.append(err_reason)
             if attempt == max_retries - 1:
                 if "429" in str(e) or "rate limit" in str(e).lower():
                     global LAST_RATE_LIMIT_ALERT_TIME
@@ -1273,7 +1291,10 @@ RULES:
                             LAST_RATE_LIMIT_ALERT_TIME = current_time
                         except Exception as email_e:
                             print(f"Failed to send rate limit alert: {email_e}")
-                last_reject_reason = last_reject_reason or ("api_error" if "groq_err" in locals() or "429" in str(e) else "total_failure")
+                last_reject_reason = last_reject_reason or err_reason
+        finally:
+            if attempt_reasons:
+                attempt_reject_entries.append(f"attempt{attempts_used}=[{','.join(attempt_reasons)}]")
 
     fb_offset_base = len(prev_list)
     for idx in range(variant_count):
@@ -1300,12 +1321,20 @@ RULES:
         safe_reviews.append(trimmed_rev)
     final_reviews = safe_reviews
     soft_hits = sum(slot_soft_hits)
+    attempts_summary = f"attempts={attempts_used}"
+    attempts_detail = (
+        f"{attempts_summary}; {'; '.join(attempt_reject_entries)}"
+        if attempt_reject_entries
+        else attempts_summary
+    )
     if fallback_used_count > 0:
-        print(f"[DEBUG] GROQ_FALLBACK_USED ({fallback_used_count}/{variant_count}, reason={last_reject_reason})")
-        _log_ai_event(business_name, category, "fallback", last_reject_reason or "partial_generation_fail")
+        event_reason = f"{last_reject_reason or 'partial_generation_fail'} ({attempts_detail})"
+        print(f"[DEBUG] GROQ_FALLBACK_USED ({fallback_used_count}/{variant_count}, reason={event_reason})")
+        _log_ai_event(business_name, category, "fallback", event_reason)
     else:
-        print(f"[DEBUG] GROQ_SUCCESS ({len(final_reviews)} AI variants generated)")
-        _log_ai_event(business_name, category, "success")
+        event_reason = attempts_detail
+        print(f"[DEBUG] GROQ_SUCCESS ({len(final_reviews)} AI variants generated, {event_reason})")
+        _log_ai_event(business_name, category, "success", event_reason)
 
     print(
         f"[REVIEW_SUMMARY] category={category} overall_rating={overall_rating} "
@@ -1317,6 +1346,11 @@ RULES:
         return {
             "reviews": final_reviews,
             "ai_generated_reviews": [rev for idx, rev in enumerate(final_reviews) if idx in ai_generated_indices],
+            "attempts_used": attempts_used,
+            "rejected_variant_count": rejected_variant_count,
+            "attempt_reject_reasons": list(attempt_reject_entries),
+            "fallback_used_count": fallback_used_count,
+            "event_reason": event_reason,
             "place_word": _place,
             "avoid_words": avoid_str.split(", ") if avoid_str else [],
             "storyteller_context": _r2_context,

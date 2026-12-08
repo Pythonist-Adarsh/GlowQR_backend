@@ -182,9 +182,9 @@ async def generate_review_endpoint(req: schemas.ReviewGenerationRequest, db: Ses
             row.normalized_text for row in history_rows if getattr(row, "normalized_text", None)
         ]
 
-    effective_city = (business.city if business and business.city else req.city)
-    effective_area = (business.area_locality if business and business.area_locality else req.area_locality)
-    effective_category = req.category or (business.category if business else "")
+    effective_city = (getattr(business, "city", None) if business else None) or req.city
+    effective_area = (getattr(business, "area_locality", None) if business else None) or req.area_locality
+    effective_category = req.category or (getattr(business, "category", None) if business else "") or ""
     effective_label = req.category_label or (getattr(business, "category_label", None) if business else None)
     effective_btype = req.business_type or (getattr(business, "business_type", None) if business else None)
 

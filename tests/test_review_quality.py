@@ -627,7 +627,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(mock_marks.call_count, 3)
         self.assertEqual(mock_log.call_args.args[2], "fallback")
-        self.assertEqual(mock_log.call_args.args[3], "nonfood_invented_specifics_exhausted")
+        self.assertIn("nonfood_invented_specifics_exhausted", mock_log.call_args.args[3])
+        self.assertIn("attempts=3", mock_log.call_args.args[3])
         self.assertEqual(res_marks[2], "Reliable GST Filing guidance and polite staff throughout.")
 
         # Positive 1: allowed when present in selected_items / business_name
@@ -700,7 +701,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="basic",
             )
         self.assertEqual(mock_f1.call_count, 3)
-        self.assertEqual(mock_log1.call_args.args[3], "female_only_hinglish")
+        self.assertIn("female_only_hinglish", mock_log1.call_args.args[3])
+        self.assertIn("attempts=3", mock_log1.call_args.args[3])
         self.assertNotIn("aayi", res_f1[1].lower())
 
         # Negative 2: "ayi" and "gayi" / "kar rahi thi" rejected with reason female_only_hinglish
@@ -728,7 +730,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="basic",
             )
         self.assertEqual(mock_f2.call_count, 3)
-        self.assertEqual(mock_log2.call_args.args[3], "female_only_hinglish")
+        self.assertIn("female_only_hinglish", mock_log2.call_args.args[3])
+        self.assertIn("attempts=3", mock_log2.call_args.args[3])
 
         # Positive 1: neutral Hinglish ("thi", "rahi", "sahi", "chai") passes cleanly
         ok_neutral = (
@@ -799,7 +802,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="basic",
             )
         self.assertEqual(mock_np.call_count, 3)
-        self.assertEqual(mock_log_np.call_args.args[3], "abrupt_ending")
+        self.assertIn("abrupt_ending", mock_log_np.call_args.args[3])
+        self.assertIn("attempts=3", mock_log_np.call_args.args[3])
         self.assertTrue(res_np[1].endswith("."))
 
         # Negative 2: <= 1 word ("Khatam.", "Bas.", "Done.") and blocklisted <= 2 words ("That's it.", "Bas itna.")
@@ -822,7 +826,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="basic",
             )
         self.assertEqual(mock_se.call_count, 3)
-        self.assertEqual(mock_log_se.call_args.args[3], "abrupt_ending")
+        self.assertIn("abrupt_ending", mock_log_se.call_args.args[3])
+        self.assertIn("attempts=3", mock_log_se.call_args.args[3])
         self.assertEqual(len(res_se), 3)
 
         # Negative 3: 2-word blocklisted phrases & emoji with no terminal punctuation before it
@@ -845,7 +850,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="basic",
             )
         self.assertEqual(mock_b2.call_count, 3)
-        self.assertEqual(mock_log_b2.call_args.args[3], "abrupt_ending")
+        self.assertIn("abrupt_ending", mock_log_b2.call_args.args[3])
+        self.assertIn("attempts=3", mock_log_b2.call_args.args[3])
 
         # Positive 1: "Highly recommended.", "Must visit!", "Zaroor aayein!" now pass
         good_2w_endings = (
@@ -912,7 +918,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="basic",
             )
         self.assertEqual(mock_rs1.call_count, 3)
-        self.assertEqual(mock_log_rs1.call_args.args[3], "relative_story_limit")
+        self.assertIn("relative_story_limit", mock_log_rs1.call_args.args[3])
+        self.assertIn("attempts=3", mock_log_rs1.call_args.args[3])
         self.assertIn("Mama", res_rs1[0])
         self.assertNotIn("Friend ke saath", res_rs1[1])
 
@@ -941,7 +948,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="basic",
             )
         self.assertEqual(mock_rs2.call_count, 3)
-        self.assertEqual(mock_log_rs2.call_args.args[3], "relative_story_limit")
+        self.assertIn("relative_story_limit", mock_log_rs2.call_args.args[3])
+        self.assertIn("attempts=3", mock_log_rs2.call_args.args[3])
         self.assertIn("bhabhi", res_rs2[0].lower())
         self.assertNotIn("sister", res_rs2[1].lower())
 
@@ -970,7 +978,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 plan="basic",
             )
         self.assertEqual(mock_bhai.call_count, 3)
-        self.assertEqual(mock_log_bhai.call_args.args[3], "relative_story_limit")
+        self.assertIn("relative_story_limit", mock_log_bhai.call_args.args[3])
+        self.assertIn("attempts=3", mock_log_bhai.call_args.args[3])
         self.assertIsNone(groq_service._RELATIVE_STORY_RE.search("Best salon in Mumbai for Haircut."))
 
         # Positive 1: exactly 1 relative story in batch passes on 1 call
@@ -1175,7 +1184,8 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mock_len.call_count, 3)
         self.assertEqual(len(res_len), 3)
         self.assertEqual(mock_len_log.call_args.args[2], "fallback")
-        self.assertEqual(mock_len_log.call_args.args[3], "length_limit_empty")
+        self.assertIn("length_limit_empty", mock_len_log.call_args.args[3])
+        self.assertIn("attempts=3", mock_len_log.call_args.args[3])
 
     def test_fallback_pools_pass_all_validators_and_tiers(self):
         food_re_nonfood = groq_service._get_food_retry_regex("salon")
@@ -1574,13 +1584,24 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         b_jaccard = groq_service.normalize_review_text("Friendly staff and smooth Haircut styling at Glow Salon.")
         self.assertTrue(groq_service._is_too_similar(b_jaccard, [a]))
 
+        # 6 consecutive stopword-removed tokens trigger overlap even with stopwords in between;
+        # fewer than 6 stopword-removed tokens with low Jaccard (<0.45) does NOT trigger 6-gram overlap.
         b_6gram = groq_service.normalize_review_text(
-            "Stopped by after work and loved the friendly staff at Glow Salon for sure."
+            "Stopped after work because warm friendly staff at Glow Salon today greeted everyone nicely."
         )
         c_6gram = groq_service.normalize_review_text(
-            "Always glad when friendly staff at Glow Salon for sure help with styling."
+            "Always glad when warm friendly staff at the Glow Salon today help clients calmly."
         )
         self.assertTrue(groq_service._is_too_similar(c_6gram, [b_6gram]))
+
+        # Only 5 content words match ("friendly staff glow salon team") once stopwords ("and","at","for") are stripped
+        b_5only = groq_service.normalize_review_text(
+            "Stopped after dinner because friendly staff at Glow Salon for team work delivered fast results."
+        )
+        c_5only = groq_service.normalize_review_text(
+            "Morning session showed friendly staff at Glow Salon for team handle busy clients very calmly."
+        )
+        self.assertFalse(groq_service._is_too_similar(c_5only, [b_5only]))
 
         self.assertTrue(groq_service._has_grammar_issue("Very very good Haircut experience here."))
         self.assertTrue(groq_service._has_grammar_issue("Nice Haircut,, fast service."))
@@ -1605,7 +1626,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             )
 
         with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_selective_regen), \
-             patch.object(groq_service, "_log_ai_event"):
+             patch.object(groq_service, "_log_ai_event") as mock_retry_log:
             dbg = await groq_service.generate_reviews(
                 business_name="Glow Salon",
                 category="salon",
@@ -1627,6 +1648,11 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("very very", " ".join(dbg["reviews"]).lower())
         self.assertNotIn(history_item, dbg["reviews"])
         self.assertEqual(len(dbg["ai_generated_reviews"]), 3)
+        self.assertEqual(dbg["attempts_used"], 2)
+        self.assertEqual(mock_retry_log.call_args.args[2], "success")
+        self.assertIn("attempts=2", mock_retry_log.call_args.args[3])
+        self.assertIn("too_similar", mock_retry_log.call_args.args[3])
+        self.assertIn("grammar_sanity_failed", mock_retry_log.call_args.args[3])
 
         # 3) Exhausted similarity retries fall back gracefully without saving fallbacks to DB history
         engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -1707,7 +1733,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 return _mock_groq_response('["' + seed_dup + '", "' + seed_dup + '"]')
 
             with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_hist_partial), \
-                 patch.object(groq_service, "_log_ai_event"):
+                 patch.object(groq_service, "_log_ai_event") as mock_hist_log:
                 ep_res = await generate_review_endpoint(
                     schemas.ReviewGenerationRequest(
                         qr_slug="glow-salon",
@@ -1719,6 +1745,10 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                     ),
                     db=db,
                 )
+
+            self.assertEqual(mock_hist_log.call_args.args[2], "fallback")
+            self.assertIn("attempts=3", mock_hist_log.call_args.args[3])
+            self.assertIn("too_similar", mock_hist_log.call_args.args[3])
 
             self.assertEqual(len(ep_res["variants"]), 3)
             self.assertTrue(all(v.strip() for v in ep_res["variants"]))
@@ -1734,6 +1764,44 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         finally:
             db.close()
             engine.dispose()
+
+    async def test_scan_getattr_when_area_locality_missing_on_business(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, AsyncMock
+        import schemas
+        from routers.scan import generate_review_endpoint
+
+        stub_qr = SimpleNamespace(business_id=99)
+        # Business object deliberately omits area_locality attribute
+        stub_biz = SimpleNamespace(id=99, category="salon", city="Lucknow")
+
+        def fake_query(model):
+            q = MagicMock()
+            q.filter.return_value.first.return_value = stub_qr if getattr(model, "__name__", "") == "QRCode" else stub_biz
+            q.filter.return_value.order_by.return_value.limit.return_value.all.return_value = []
+            q.filter.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
+            return q
+
+        mock_db = MagicMock()
+        mock_db.query.side_effect = fake_query
+
+        with patch("routers.scan.generate_reviews", new_callable=AsyncMock) as mock_gen:
+            mock_gen.return_value = {"reviews": ["a", "b", "c"], "ai_generated_reviews": ["a", "b", "c"]}
+            res = await generate_review_endpoint(
+                schemas.ReviewGenerationRequest(
+                    qr_slug="missing-area-slug",
+                    business_name="Glow Salon",
+                    category="salon",
+                    overall_rating=5,
+                    selected_items=["Haircut"],
+                    area_locality="Hazratganj",
+                ),
+                db=mock_db,
+            )
+
+        self.assertEqual(len(res["variants"]), 3)
+        self.assertEqual(mock_gen.call_args.kwargs["area_locality"], "Hazratganj")
+        self.assertEqual(mock_gen.call_args.kwargs["city"], "Lucknow")
 
 
 if __name__ == "__main__":
