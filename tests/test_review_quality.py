@@ -2832,6 +2832,108 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertIn("slot2:repeated_closer", mock_closer_log.call_args.args[3])
         self.assertIn("expected much better honestly", dbg_closer["reviews"][2].lower())
 
+    async def test_tone_validators_question_reader_address_brochure_and_scrub_exception(self):
+        # 0) Prompt checks in SYSTEM_PROMPT and user_prompt
+        sys_low = groq_service.SYSTEM_PROMPT.lower()
+        for expected_sys in (
+            "first person",
+            "past tense",
+            "kaam theek se ho gaya",
+            "staff ka behaviour achha laga",
+            "no questions",
+        ):
+            self.assertIn(expected_sys, sys_low)
+
+        captured_prompts = []
+        good_batch = _mock_groq_response(
+            '["I ordered Paneer Tikka at Aap Ka Dhaba and the smoky spices tasted fresh while polite servers brought warm plates quickly to our table.", '
+            '"Yahan Aap Ka Dhaba par Dal Makhani aur Aapke Special Thali ka taste achha laga, aur kaam theek se ho gaya bina wait kiye.", '
+            '"I finished my meal with Garlic Naan at this dhaba and appreciated how promptly the kitchen team handled our dinner order cleanly."]'
+        )
+
+        def capture_good(**kwargs):
+            captured_prompts.append(kwargs["messages"][1]["content"])
+            return good_batch
+
+        # 1) Scrub exception ("Aap Ka Dhaba", item "Aapke Special Thali") + existing good reviews pass on 1 attempt
+        with patch.object(groq_service.client.chat.completions, "create", side_effect=capture_good), \
+             patch.object(groq_service, "_log_ai_event"):
+            dbg_good = await groq_service.generate_reviews(
+                business_name="Aap Ka Dhaba",
+                category="restaurant",
+                business_type="food",
+                overall_rating=5,
+                selected_items=["Paneer Tikka", "Dal Makhani", "Aapke Special Thali", "Garlic Naan"],
+                return_debug=True,
+            )
+
+        self.assertEqual(dbg_good["attempts_used"], 1)
+        self.assertEqual(dbg_good["fallback_used_count"], 0)
+        self.assertEqual(len(dbg_good["ai_generated_reviews"]), 3)
+        up_low = captured_prompts[0].lower()
+        self.assertIn("first person past tense", up_low)
+        self.assertIn("kaam theek se ho gaya", up_low)
+        self.assertIn("staff ka behaviour achha laga", up_low)
+
+        # 2) has_question ("?"), addresses_reader (English "you"/"your" and Hinglish "aap"/"aapko"), brochure_tone rejected
+        bad_tone_batch = _mock_groq_response(
+            '["Why settle for less when craving Paneer Tikka? I stopped by Aap Ka Dhaba and enjoyed fresh food served calmly at our table.", '
+            '"Aapko yahan Dal Makhani zaroor try karni chahiye aur aapke poore family ko bhi yahan ka taste aur service kaafi pasand aaya hoga.", '
+            '"Experience unparalleled culinary journey and transformative hospitality that boosts confidence when trying Garlic Naan prepared at this dining counter."]'
+        )
+        # Verify each distinct reject code isolates on retry as well:
+        retry_reader_en = _mock_groq_response(
+            '["You will enjoy ordering Paneer Tikka at Aap Ka Dhaba because servers keep warm dishes arriving smoothly without delays at dinner.", '
+            '"Yahan Aap Ka Dhaba par Dal Makhani ka taste bahut achha laga aur poore staff ka behaviour bhi poore samay kaafi polite aur helpful raha.", '
+            '"I tried Garlic Naan with my dinner order and noticed crisp golden edges, mild butter flavour, and attentive table staff throughout our meal."]'
+        )
+        final_clean_s1 = _mock_groq_response(
+            '["I ordered Paneer Tikka at Aap Ka Dhaba and noticed fresh smoky flavours alongside calm, polite service right from greeting to billing."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[bad_tone_batch, retry_reader_en, final_clean_s1],
+        ), patch.object(groq_service, "_log_ai_event") as mock_tone_log:
+            dbg_tone = await groq_service.generate_reviews(
+                business_name="Aap Ka Dhaba",
+                category="restaurant",
+                business_type="food",
+                overall_rating=5,
+                selected_items=["Paneer Tikka", "Dal Makhani", "Garlic Naan"],
+                return_debug=True,
+            )
+
+        self.assertEqual(dbg_tone["attempts_used"], 3)
+        self.assertEqual(dbg_tone["fallback_used_count"], 0)
+        reason_str = mock_tone_log.call_args.args[3]
+        self.assertIn("slot1:has_question", reason_str)
+        self.assertIn("slot2:addresses_reader", reason_str)
+        self.assertIn("slot3:brochure_tone", reason_str)
+        self.assertIn("slot1:addresses_reader", reason_str)
+
+        # Verify additional brochure words ("rigorous", "world-class", "purposeful") also trigger brochure_tone
+        bad_brochure_words = _mock_groq_response(
+            '["I observed rigorous preparation and purposeful plating behind Paneer Tikka while polite servers kept our dinner order running smoothly tonight.", '
+            '"Yahan Aap Ka Dhaba par Dal Makhani ka taste achha laga aur staff ka behaviour bhi bahut calm aur respectful tha.", '
+            '"I ordered Garlic Naan from this kitchen and experienced world-class dining comfort alongside crisp bread served hot to our table."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=bad_brochure_words,
+        ), patch.object(groq_service, "_log_ai_event") as mock_broch_log:
+            await groq_service.generate_reviews(
+                business_name="Aap Ka Dhaba",
+                category="restaurant",
+                business_type="food",
+                overall_rating=5,
+                selected_items=["Paneer Tikka", "Dal Makhani", "Garlic Naan"],
+            )
+        broch_reason = mock_broch_log.call_args.args[3]
+        self.assertIn("slot1:brochure_tone", broch_reason)
+        self.assertIn("slot3:brochure_tone", broch_reason)
+
 
 if __name__ == "__main__":
     unittest.main()

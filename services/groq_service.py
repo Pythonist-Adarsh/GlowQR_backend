@@ -399,6 +399,12 @@ FACTUAL GROUNDING:
 - Never invent mock tests, homework, fee structure, scholarships, rankings, results, discounts, staff names, prices, or years of experience.
 - Never invent "project", "projects", "real-world", "hands-on", or "marks" unless supplied.
 - Relative/person story (e.g., mama, bhabhi, friend ke saath) in MAX 1 review per batch.
+
+VOICE, TONE & PERSONAL EXPERIENCE:
+- Write in first person as a real customer or student who actually used the service, in past tense using simple everyday words.
+- No questions (never use "?"), no advice or calls to action to readers (never address readers as "you", "your", "aap", "aapko", "aapke", or "aapki"), no slogans, and no brochure or advertisement language.
+- Hinglish slot: write simple, grammatically correct everyday Hinglish with the verb agreeing correctly (for example "kaam theek se ho gaya", "staff ka behaviour achha laga"); avoid awkward literal translations.
+- Do not describe the business in general terms; mention what the customer personally experienced with the selected items.
 """
 
 def _get_food_retry_regex(place_word: str):
@@ -620,6 +626,31 @@ def _scrub_supplied_terms(text: str, scrub_patterns: list) -> str:
     for pat in scrub_patterns:
         scrubbed = pat.sub(" ", scrubbed)
     return scrubbed
+
+
+_ADDRESSES_READER_RE = _re_mod.compile(
+    r"\b(?:you|your|aap|aapko|aapke|aapki)\b",
+    _re_mod.IGNORECASE,
+)
+
+_BROCHURE_TONE_RE = _re_mod.compile(
+    r"\b(?:"
+    r"rigorous|purposeful|unparalleled|"
+    r"transform(?:ative|ed|ing|s)?|"
+    r"boost(?:s|ed)?\s+confidence|"
+    r"world[-\s]+class|"
+    r"state[-\s]+of[-\s]+the[-\s]+art|"
+    r"best[-\s]+in[-\s]+class|"
+    r"second[-\s]+to[-\s]+none|"
+    r"journey"
+    r")\b",
+    _re_mod.IGNORECASE,
+)
+
+
+def _has_reader_address(text: str, scrub_patterns: list = None) -> bool:
+    clean_text = _scrub_supplied_terms(text, scrub_patterns) if scrub_patterns else (text or "")
+    return bool(_ADDRESSES_READER_RE.search(clean_text))
 
 
 def _count_roman_hindi_tokens(text: str, scrub_patterns: list = None) -> int:
@@ -1326,6 +1357,9 @@ RULES:
 - 1 soft category keyword per review (no stuffing, no repeated exact phrase, no "best X in Y"); human tone always wins.
 - Business name max 2; no duplicate starting words or structures.
 - Vary endings across all 3 reviews; do not repeat any closing line or stock negative closer (such as "probably won't be coming back", "expected much better honestly", "won't recommend", or "doubtful about returning") in more than one review.
+- Write in first person past tense as a real customer/student who used the selected items, using simple everyday words about personal experience rather than general business descriptions.
+- No questions ("?"), no advice/CTAs or second-person reader address ("you", "your", "aap", "aapko", "aapke", "aapki"), no slogans, and no brochure/advertisement wording.
+- Hinglish (Slot 2): simple, grammatically correct everyday Hinglish with proper verb agreement (for example "kaam theek se ho gaya", "staff ka behaviour achha laga"); avoid awkward literal translations.
 - Output ONLY a valid JSON array of {variant_count} strings, no markdown:
 {json_example}{prev_section}"""
 
@@ -1611,6 +1645,12 @@ RULES:
                     return None, None, "gendered_hinglish_exhausted"
                 if _FEMALE_ONLY_HINGLISH_RE.search(fixed_text):
                     return None, None, "female_only_hinglish"
+                if "?" in fixed_text:
+                    return None, None, "has_question"
+                if _has_reader_address(fixed_text, _lang_scrub_patterns):
+                    return None, None, "addresses_reader"
+                if _BROCHURE_TONE_RE.search(fixed_text):
+                    return None, None, "brochure_tone"
                 word_count = len(fixed_text.split())
                 if word_count < 22:
                     return None, None, "too_short"
