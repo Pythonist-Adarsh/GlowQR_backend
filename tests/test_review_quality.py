@@ -2667,6 +2667,64 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             await groq_service.generate_reviews("Velvet Trim Salon", "salon", 5, ["Haircut"], business_type="service")
             self.assertEqual(len(di_calls), 2)
 
+    async def test_fallback_rotation_random_offset_and_no_batch_repeats(self):
+        offsets = {groq_service._next_fallback_offset() for _ in range(40)}
+        self.assertTrue(all(0 <= o < 9 for o in offsets))
+        self.assertGreater(len(offsets), 1)
+
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=RuntimeError("offline"),
+        ), patch.object(groq_service, "_log_ai_event"), patch.object(
+            groq_service, "_next_fallback_offset", side_effect=[1, 4, 7]
+        ):
+            r_biz1 = await groq_service.generate_reviews(
+                "Cafe One", "cafe", 5, ["Espresso", "Croissant"], business_type="food", session_id="s1"
+            )
+            r_biz2 = await groq_service.generate_reviews(
+                "Salon Two", "salon", 5, ["Haircut", "Spa"], business_type="service", session_id="s2"
+            )
+            r_biz3 = await groq_service.generate_reviews(
+                "Clinic Three", "clinic", 5, ["Checkup", "Consult"], business_type="service", session_id="s3"
+            )
+
+        # Within each batch, all 3 reviews are unique
+        for batch in (r_biz1, r_biz2, r_biz3):
+            self.assertEqual(len(batch), 3)
+            self.assertEqual(len({groq_service.normalize_review_text(x) for x in batch}), 3)
+
+        # Verify distinct pool indices used within one batch even when starting offset=3
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=RuntimeError("offline"),
+        ), patch.object(groq_service, "_log_ai_event"), patch.object(
+            groq_service, "_next_fallback_offset", return_value=3
+        ), patch.object(
+            groq_service, "get_fallback_review", wraps=groq_service.get_fallback_review
+        ) as spy_fb:
+            await groq_service.generate_reviews(
+                "Cafe One", "cafe", 5, ["Espresso", "Croissant"], business_type="food"
+            )
+        chosen_indices = [c.args[2] for c in spy_fb.call_args_list]
+        self.assertEqual(len(chosen_indices), 3)
+        self.assertEqual(len(set(chosen_indices)), 3)
+
+        # Across businesses/sessions, different starting offsets yield different slot templates/openings
+        openers_slot1 = {
+            " ".join(b[0].lower().split()[:3]) for b in (r_biz1, r_biz2, r_biz3)
+        }
+        openers_slot2 = {
+            " ".join(b[1].lower().split()[:3]) for b in (r_biz1, r_biz2, r_biz3)
+        }
+        openers_slot3 = {
+            " ".join(b[2].lower().split()[:3]) for b in (r_biz1, r_biz2, r_biz3)
+        }
+        self.assertEqual(len(openers_slot1), 3)
+        self.assertEqual(len(openers_slot2), 3)
+        self.assertEqual(len(openers_slot3), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,7 @@ import json
 import os
 import base64
 from dotenv import load_dotenv
+import secrets
 import time
 
 LAST_RATE_LIMIT_ALERT_TIME = 0
@@ -828,6 +829,11 @@ def _find_jewellery_soft_hits(
         list(INVENTED_SPECIFICS_CONFIG["jewellery_retail_soft"]),
         allowed_blob,
     )
+
+
+def _next_fallback_offset() -> int:
+    """Return a fresh random starting index in the fallback template pool."""
+    return secrets.randbelow(9)
 
 
 def get_fallback_review(
@@ -1704,20 +1710,32 @@ RULES:
             )
         return get_fallback_review(business_name, lang_val, index_val, selected_items, rating=overall_rating)
 
-    fb_offset_base = len(prev_list)
+    fb_offset_base = (_next_fallback_offset() + len(prev_list)) % 9
+    used_fb_indices: set[int] = set()
     for idx in range(variant_count):
         if accepted_slots[idx] is None:
             lang = 'hinglish' if idx == 1 else 'english'
             chosen_fb = None
+            chosen_fb_idx = None
             for offset in range(9):
-                candidate_fb = _call_fallback(lang, fb_offset_base + idx + offset, idx)
+                cand_idx = (fb_offset_base + idx + offset) % 9
+                if cand_idx in used_fb_indices:
+                    continue
+                candidate_fb = _call_fallback(lang, cand_idx, idx)
                 if _norm_review(candidate_fb) not in seen_norms:
                     chosen_fb = candidate_fb
+                    chosen_fb_idx = cand_idx
                     break
             if chosen_fb is None:
-                chosen_fb = _call_fallback(lang, fb_offset_base + idx, idx)
+                fallback_slot_idx = next(
+                    ((fb_offset_base + idx + off) % 9 for off in range(9) if (fb_offset_base + idx + off) % 9 not in used_fb_indices),
+                    (fb_offset_base + idx) % 9,
+                )
+                chosen_fb = _call_fallback(lang, fallback_slot_idx, idx)
+                chosen_fb_idx = fallback_slot_idx
             accepted_slots[idx] = chosen_fb
             seen_norms.add(_norm_review(chosen_fb))
+            used_fb_indices.add(chosen_fb_idx)
             fallback_used_count += 1
 
     safe_reviews = []
