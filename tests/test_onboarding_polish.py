@@ -250,7 +250,7 @@ class TestOnboardingPolishBackend(unittest.IsolatedAsyncioTestCase):
         hotel_reviews = (
             '["Loved the generous breakfast spread, clean rooms, and attentive reception staff during our calm overnight stay at this welcoming city hotel property.", '
             '"Morning breakfast ka taste aur dining service yahan par kaafi acchi thi, aur poora room stay aur check-in process bhi kaafi neat aur smooth laga.", '
-            '"Spacious clean rooms, polite housekeeping, and attentive food service throughout our entire comfortable stay kept everything completely effortless from arrival until check-out."]'
+            '"Spacious clean rooms, polite housekeeping, and attentive food service throughout our entire comfortable stay kept everything completely smooth from arrival until check-out."]'
         )
         with patch.object(
             groq_service.client.chat.completions,

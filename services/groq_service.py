@@ -384,7 +384,7 @@ LANGUAGE SLOTS & PURITY:
 WORD CONTROL, LOCAL SEO & HUMAN TONE:
 - Write in natural, grammatically sound customer voice based ONLY on the supplied services/items and star rating (4-5 stars positive; lower stars honest and mild). Human tone always wins over keywords.
 - Business name → MAX 2 reviews.
-- Location rule: Follow the prompt's Location rule strictly. When location IS provided, EXACTLY 1 of the 3 reviews mentions the area/locality OR the city (never both in the same sentence), and the other 2 reviews contain no location at all. When told not to mention location, include ZERO locality or city names. Never invent a locality.
+- Location rule: Follow the prompt's Location rule strictly. When location IS provided, EXACTLY 1 of the 3 reviews mentions the area/locality OR the city (never both in the same sentence), and the other 2 reviews contain no location at all. Location may ONLY appear as part of the customer's own visit (e.g., "I went to <business> in <area>"); NEVER start with "Located in", "Situated in", "Nestled", "Based in", or third-person "X is located". When told not to mention location, include ZERO locality or city names. Never invent a locality.
 - Use 1 soft category keyword per review naturally (no keyword stuffing, no repeated exact phrase across the 3 reviews, no "best X in Y" patterns).
 - LENGTH (NON-NEGOTIABLE): each review 25-35 words, max 3 short lines, one idea per review, no filler/intro/outro.
 - Some reviews short and casual, but always complete sentences; some with casual grammar, but ALWAYS end with . ! or ?.
@@ -402,8 +402,9 @@ FACTUAL GROUNDING:
 
 VOICE, TONE & PERSONAL EXPERIENCE:
 - Write in first person as a real customer or student who actually used the service, in past tense using simple everyday words.
+- Write like a normal customer in short plain sentences, at most one adjective per noun, and no ornate/flowery words (never use impeccable, showcases, showcasing, chic, effortless, effortlessly, elegant, stellar, remarkable, exquisite, flawless, seamless, complements my, satisfying shopping experience, truly, or Located in / Situated in / Nestled / Based in style openings).
 - No questions (never use "?"), no advice or calls to action to readers (never address readers as "you", "your", "aap", "aapko", "aapke", or "aapki"), no slogans, and no brochure or advertisement language.
-- Hinglish slot: write simple, grammatically correct everyday Hinglish with the verb agreeing correctly (for example "kaam theek se ho gaya", "staff ka behaviour achha laga"); avoid awkward literal translations.
+- Hinglish slot: write simple, grammatically correct everyday Hinglish — keep English nouns but use correct Hindi verbs and simple word order (examples: "staff ne achhe se samjhaya", "queue thodi lambi thi", "material achha laga", "kaam theek se ho gaya", "staff ka behaviour achha laga"); never use "abhi" as in "abhi satisfaction hai"; no awkward literal translations like "staff ki attentiveness ne ... banaya".
 - Do not describe the business in general terms; mention what the customer personally experienced with the selected items.
 """
 
@@ -651,6 +652,196 @@ _BROCHURE_TONE_RE = _re_mod.compile(
     r")\b",
     _re_mod.IGNORECASE,
 )
+
+
+_FRICTION_WORDS_RE = _re_mod.compile(
+    r"\b(?:wait(?:s|ed|ing)?|slow(?:ly|er|ness)?|busy|busier|queue(?:s)?|crowd(?:ed)?)\b",
+    _re_mod.IGNORECASE,
+)
+
+_DESCRIPTIVE_LOCATION_RE = _re_mod.compile(
+    r"(?:"
+    r"(?:^|[.!?]\s+)(?:located|situated|nestled|based)\s+(?:in|at|near|on|out\s+of)\b|"
+    r"\b(?:is|are)\s+(?:located|situated|nestled|based)\s+(?:in|at|near|on)\b"
+    r")",
+    _re_mod.IGNORECASE,
+)
+
+_FLOWERY_WORDS_RE = _re_mod.compile(
+    r"\b(?:"
+    r"impeccable|showcases|showcasing|chic|effortless|effortlessly|elegant|"
+    r"stellar|remarkable|exquisite|flawless|seamless|"
+    r"complements\s+my|satisfying\s+shopping\s+experience|truly"
+    r")\b",
+    _re_mod.IGNORECASE,
+)
+
+_ASPECT_POOLS: dict[str, list[str]] = {
+    "retail": [
+        "material quality",
+        "price and value",
+        "design variety",
+        "staff help",
+        "billing and packing",
+        "ease of use",
+        "display organization",
+    ],
+    "food": [
+        "flavour and freshness",
+        "portion size",
+        "spice balance",
+        "staff politeness",
+        "order accuracy",
+        "value for money",
+        "serving pace",
+    ],
+    "salon": [
+        "styling precision",
+        "staff listening",
+        "tool neatness",
+        "appointment timing",
+        "aftercare guidance",
+        "chairside comfort",
+        "price fairness",
+    ],
+    "clinic": [
+        "doctor attentiveness",
+        "reception clarity",
+        "booking ease",
+        "area neatness",
+        "consultation pace",
+        "report guidance",
+        "staff politeness",
+    ],
+    "coaching": [
+        "concept clarity",
+        "faculty patience",
+        "doubt resolution",
+        "study routine",
+        "batch pacing",
+        "class organization",
+        "individual attention",
+    ],
+    "default": [
+        "staff responsiveness",
+        "process clarity",
+        "service consistency",
+        "value for money",
+        "polite communication",
+        "punctual handling",
+        "overall convenience",
+    ],
+}
+
+_FRICTION_THEMES_FOOD: list[tuple[str, str]] = [
+    ("parking", "parking took a little effort to find"),
+    ("busy_counter", "the counter felt slightly busy"),
+    ("slow_queue", "the queue moved a bit slowly"),
+    ("crowded", "it felt somewhat crowded inside"),
+    ("pacing", "service pacing could be slightly quicker"),
+]
+
+_FRICTION_THEMES_NONFOOD: list[tuple[str, str]] = [
+    ("parking", "parking took a little effort to find"),
+    ("slow_response", "initial response felt slightly slow"),
+    ("busy_counter", "the counter felt somewhat busy"),
+    ("patience", "attendance took a little extra patience"),
+    ("slow_queue", "the queue moved a bit slowly"),
+]
+
+
+def _resolve_aspect_pool_key(
+    category: str,
+    category_label: str,
+    business_type: str,
+    place_word: str,
+    is_nonfood_cat: bool,
+) -> str:
+    combined = f"{category or ''} {category_label or ''}".lower()
+    pw = (place_word or "").lower().strip()
+    if (
+        any(tok in combined for tok in ("jewel", "retail", "fashion", "mart", "grocery", "boutique", "handbag", "accessor"))
+        or pw in ("store", "mart")
+    ):
+        return "retail"
+    if not is_nonfood_cat or pw in ("restaurant", "fine dining", "cafe", "food court", "food truck", "bakery", "lounge"):
+        return "food"
+    if pw in ("salon", "spa") or "salon" in combined or "spa" in combined:
+        return "salon"
+    if pw == "clinic" or any(tok in combined for tok in ("clinic", "doctor", "dental", "hospital", "medical")):
+        return "clinic"
+    if pw == "institute" or any(tok in combined for tok in ("coach", "education", "institute", "tuition", "academy", "school")):
+        return "coaching"
+    return "default"
+
+
+def _select_distinct_aspects(pool: list[str], excluded_aspects: list[str] = None, count: int = 3) -> list[str]:
+    import random as _rand_mod
+    dedup_pool: list[str] = []
+    seen_pool: set[str] = set()
+    for item in pool or []:
+        s = str(item or "").strip()
+        if s and s.lower() not in seen_pool:
+            dedup_pool.append(s)
+            seen_pool.add(s.lower())
+
+    pool_by_low = {item.lower(): item for item in dedup_pool}
+    excluded_ordered: list[str] = []
+    excluded_low: set[str] = set()
+    for raw in excluded_aspects or []:
+        key = str(raw or "").strip().lower()
+        if key and key in pool_by_low and key not in excluded_low:
+            excluded_ordered.append(pool_by_low[key])
+            excluded_low.add(key)
+
+    unused = [item for item in dedup_pool if item.lower() not in excluded_low]
+    if len(unused) >= count:
+        return _rand_mod.sample(unused, count)
+
+    chosen = list(unused)
+    _rand_mod.shuffle(chosen)
+    chosen_low = {item.lower() for item in chosen}
+
+    # Reuse oldest excluded aspects first so recent batches do not repeat back-to-back
+    for old_item in excluded_ordered:
+        if len(chosen) >= count:
+            break
+        if old_item.lower() not in chosen_low:
+            chosen.append(old_item)
+            chosen_low.add(old_item.lower())
+
+    for item in dedup_pool:
+        if len(chosen) >= count:
+            break
+        if item.lower() not in chosen_low:
+            chosen.append(item)
+            chosen_low.add(item.lower())
+
+    return chosen[:count]
+
+
+def _infer_friction_themes_from_reviews(reviews_list: list[str]) -> set[str]:
+    blob = " ".join(reviews_list or []).lower()
+    themes = set()
+    if "parking" in blob:
+        themes.add("parking")
+    if "busy" in blob:
+        themes.add("busy_counter")
+    if "queue" in blob:
+        themes.add("slow_queue")
+    if "crowd" in blob:
+        themes.add("crowded")
+    if "slow" in blob or "pacing" in blob or "wait" in blob:
+        themes.add("slow_response")
+        themes.add("pacing")
+    if "patience" in blob:
+        themes.add("patience")
+    return themes
+
+
+def _has_friction_mention(text: str, scrub_patterns: list = None) -> bool:
+    clean_text = _scrub_supplied_terms(text, scrub_patterns) if scrub_patterns else (text or "")
+    return bool(_FRICTION_WORDS_RE.search(clean_text))
 
 
 def _has_reader_address(text: str, scrub_patterns: list = None) -> bool:
@@ -982,7 +1173,7 @@ def get_fallback_review(
             "english_slot1": [
                 f"Focused staff support at {name} made arranging {p0 or 'our priority requirements'} genuinely straightforward from arrival to completion with calm, transparent, and courteous communication shown right throughout.",
                 f"Courteous counter guidance at {name} kept {s1 or 'our chosen option'} well organized at every stage, and attentive handling ensured the entire session wrapped up without needless hassle.",
-                f"Booked {p2 or 'their main service offerings'} at {name} and truly appreciated the composed customer pace, helpful team attitude, and consistent everyday reliability shown across every step here.",
+                f"Booked {p2 or 'their main service offerings'} at {name} and really appreciated the composed customer pace, helpful team attitude, and consistent everyday reliability shown across every step here.",
                 f"Polite specialists at {name} walked through the chosen {s0 or 'service detail'} very clearly right from arrival, creating a composed environment where thoughtful customer attention felt genuinely unhurried.",
                 f"Choosing {p1 or 'this practical service combination'} at {name} proved worthwhile thanks to steady team coordination, patient explanations, and attentive customer care from arrival through final wrap-up.",
                 f"Direct, helpful counter assistance clearly defined handling of {s2 or 'our scheduled session'} at {name}, as dedicated team members stayed patient, thorough, and courteous while maintaining crisp consistency.",
@@ -993,7 +1184,7 @@ def get_fallback_review(
             "english_slot3": [
                 f"Thoughtful coordination at {name} kept {p0 or 'our chosen service items'} moving along reliably, while polite counter staff ensured every practical question was addressed patiently before finishing.",
                 f"Dependable quality clearly marked {s1 or 'this practical option'} throughout at {name}, where attentive personnel stayed approachable and maintained crisp, unhurried customer standards across our full scheduled session.",
-                f"Clear guidance around {p2 or 'both customer selections'} gave our visit to {name} a calm, effortless rhythm backed closely by friendly specialists and organized scheduling at the counter.",
+                f"Clear guidance around {p2 or 'both customer selections'} gave our visit to {name} a calm, easy rhythm backed closely by friendly specialists and organized scheduling at the counter.",
                 f"Practical value came through quite clearly with {s0 or 'the main customer offering'} here at {name}, paired nicely alongside patient staff support that felt genuinely responsive and consistently attentive.",
                 f"Calm handling at {name} turned {p1 or 'these priority essentials'} into a pleasant, well-paced customer experience with courteous explanations and zero confusion right through final completion.",
                 f"Warm front-desk support at {name} made selecting the right {s2 or 'service option'} completely uncomplicated today, and punctual counter execution quickly confirmed why returning here always feels easy.",
@@ -1039,6 +1230,9 @@ async def generate_reviews(
     area_locality: str = None,
     business_recent_reviews: list[str] = None,
     allow_location_mention: bool = True,
+    excluded_aspects: list[str] = None,
+    excluded_friction_themes: list[str] = None,
+    last_friction_slot: int = None,
     **kwargs
 ):
     selected_items = [
@@ -1064,7 +1258,9 @@ async def generate_reviews(
     if allow_location_mention and location_lines:
         location_rule_text = (
             "Location rule: Exactly 1 of the 3 reviews mentions the area/locality OR the city "
-            "(never both in the same sentence); the other 2 reviews contain no location at all. Never invent a locality."
+            "(never both in the same sentence) ONLY inside the customer's own visit (e.g., \"I went to <business> in <area>\"); "
+            "the other 2 reviews contain no location at all. Never start with \"Located in\", \"Situated in\", \"Nestled\", \"Based in\", "
+            "or third-person \"X is located\". Never invent a locality."
         )
     else:
         location_rule_text = "Do not mention any locality or city name in any review."
@@ -1156,6 +1352,7 @@ async def generate_reviews(
         _is_nonfood_cat = cat_ctx["place_word"].lower() not in ["restaurant", "fine dining", "cafe", "food court", "food truck", "bakery"]
 
     _minor_issues = _minor_issues_nonfood if _is_nonfood_cat else _minor_issues_food
+    _friction_pool = _FRICTION_THEMES_NONFOOD if _is_nonfood_cat else _FRICTION_THEMES_FOOD
     _negative_experiences = _negative_experiences_nonfood if _is_nonfood_cat else _negative_experiences_food
     _storyteller_contexts = list(_storyteller_contexts_nonfood_default) if _is_nonfood_cat else list(_storyteller_contexts_food)
 
@@ -1259,18 +1456,35 @@ async def generate_reviews(
             "Open with straightforward satisfaction about equipment and coaching",
         ]
 
+    prev_list = [str(r).strip() for r in (previous_reviews or []) if str(r).strip()][:9]
+    _aspect_pool_key = _resolve_aspect_pool_key(
+        category=category,
+        category_label=category_label,
+        business_type=business_type,
+        place_word=cat_ctx["place_word"],
+        is_nonfood_cat=_is_nonfood_cat,
+    )
+    assigned_aspects = _select_distinct_aspects(_ASPECT_POOLS[_aspect_pool_key], excluded_aspects=excluded_aspects, count=3)
+
     _r1_opener = random.choice(_openers)
     _r2_context = random.choice(_storyteller_contexts)
-    _r3_issue = random.choice(_minor_issues) if overall_rating <= 4 else None
+    _r3_issue = None
+    _chosen_friction_theme = None
+    friction_slot_idx = None
 
     # Rating ke hisaab se seed pick karo
     if overall_rating <= 2:
         _r1_opener = random.choice(_negative_experiences)
         _r2_context = random.choice(_disappointed_closings)
-        _r3_issue = random.choice([x for x in _negative_experiences if x != _r1_opener] or _negative_experiences)
-    elif overall_rating == 3:
-        _r3_issue = random.choice(_minor_issues + _negative_experiences)
-        # _r1_opener and _r2_context already randomly picked above — keep them
+    elif overall_rating in (3, 4):
+        excluded_fr_set = {str(t).strip().lower() for t in (excluded_friction_themes or []) if str(t).strip()}
+        excluded_fr_set |= _infer_friction_themes_from_reviews(prev_list)
+        available_friction = [pair for pair in _friction_pool if pair[0] not in excluded_fr_set] or list(_friction_pool)
+        _chosen_friction_theme, _r3_issue = random.choice(available_friction)
+        slot_choices = [s for s in (0, 1, 2) if s != last_friction_slot] or [0, 1, 2]
+        friction_slot_idx = random.choice(slot_choices)
+        if overall_rating == 3 and random.random() < 0.35:
+            _r3_issue = random.choice(_negative_experiences)
 
     place_word = cat_ctx["place_word"]
     avoid_str = ", ".join(cat_ctx["avoid_words"]) if cat_ctx["avoid_words"] else "none"
@@ -1287,13 +1501,16 @@ async def generate_reviews(
     if overall_rating == 5:
         rating_instruction = "All reviews are positive. Vary tone — not everyone is equally enthusiastic."
     elif overall_rating == 4:
-        rating_instruction = "Reviews are mostly positive but at least 1 must mention a minor imperfection naturally."
+        rating_instruction = (
+            f"Reviews are mostly positive; mention a minor imperfection in AT MOST 1 review "
+            f"(Review {friction_slot_idx + 1} only) and keep the other 2 reviews positive with no slowness, wait, busy, crowd, or queue detail."
+        )
     elif overall_rating == 3:
-        rating_instruction = """Rating is 3/5 — average experience. Reviews must reflect this honestly:
+        rating_instruction = f"""Rating is 3/5 — average experience. Reviews must reflect this honestly:
 - 1 review: decent but nothing special, would try again maybe
-- 1 review: specific thing was good but something else disappointed
+- 1 review (Review {friction_slot_idx + 1} only for any wait/slow/crowd/busy detail): specific thing was good but one minor detail disappointed
 - 1 review (if premium): neutral tone — not bad, not great
-- Do NOT make these sound positive. Honest, balanced, slightly underwhelmed tone."""
+- At most 1 of the 3 reviews may mention any slowness/wait/crowd/busy detail. Do NOT make these sound overly positive."""
     elif overall_rating == 2:
         rating_instruction = f"""Rating is 2/5 — below average experience. Reviews must reflect genuine disappointment:
 - Mention specific issues (slow service, {_quality_focus}, wait time, value for money)
@@ -1319,22 +1536,21 @@ async def generate_reviews(
 
     category_detail_line = f"\n- Specific business type: {category_label.strip()}" if category_label and category_label.strip() else ""
     _minor_imperfection_line = ""
-    if overall_rating <= 4:
+    if overall_rating in (3, 4):
         _minor_imperfection_line = (
-            "\n- Waiting time context: a slightly busy counter and short wait — mention naturally in 1 review as a minor imperfection"
+            f"\n- Waiting time context: a slightly busy counter and short wait — mention naturally in AT MOST 1 review (Review {friction_slot_idx + 1} only) as a minor imperfection"
             if not _is_nonfood_cat
-            else f"\n- Minor imperfection context: {random.choice(_minor_issues_nonfood)} — mention naturally in 1 review"
+            else f"\n- Minor imperfection context: {_r3_issue or random.choice(_minor_issues_nonfood)} — mention naturally in AT MOST 1 review (Review {friction_slot_idx + 1} only)"
         )
     _seed3_line = (
-        f'\n- Seed 3 (Use in one review): Mention this minor imperfection "{_r3_issue}"'
-        if overall_rating <= 4 and _r3_issue
+        f'\n- Seed 3 (Use ONLY in Review {friction_slot_idx + 1}; the other 2 reviews must stay free of any wait, slowness, crowd, or busy mention): Mention this minor imperfection "{_r3_issue}"'
+        if overall_rating in (3, 4) and _r3_issue
         else ""
     )
 
     variant_count = 3
     slots_rule = "Slot 1=English, Slot 2=Hinglish, Slot 3=English"
     json_example = '["review1", "review2", "review3"]'
-    prev_list = [str(r).strip() for r in (previous_reviews or []) if str(r).strip()][:9]
     prev_section = (
         "\n\nPREVIOUSLY SHOWN REVIEWS (do not repeat these openings, phrasing or structure):\n"
         + "\n".join(f"- {r}" for r in prev_list)
@@ -1354,6 +1570,9 @@ CATEGORY RULES:
 SEEDS ({_timestamp}-{_rand_seed}):
 - Seed 1: Start/reference "{_r1_opener}"
 - Seed 2: Context "{_r2_context}"{_seed3_line}
+- Review 1 focus: {assigned_aspects[0]}
+- Review 2 focus: {assigned_aspects[1]}
+- Review 3 focus: {assigned_aspects[2]}
 
 RULES:
 - Each review 25-35 words, max 3 short lines, one idea per review, no filler/intro/outro.
@@ -1363,9 +1582,10 @@ RULES:
 - 1 soft category keyword per review (no stuffing, no repeated exact phrase, no "best X in Y"); human tone always wins.
 - Business name max 2; no duplicate starting words or structures.
 - Vary endings across all 3 reviews; do not repeat any closing line or stock negative closer (such as "probably won't be coming back", "expected much better honestly", "won't recommend", or "doubtful about returning") in more than one review.
+- Write like a normal customer in short plain sentences, at most one adjective per noun, zero ornate/flowery words (impeccable, showcases, chic, effortless, elegant, stellar, remarkable, exquisite, flawless, seamless, complements my, satisfying shopping experience, truly).
 - Write in first person past tense as a real customer/student who used the selected items, using simple everyday words about personal experience rather than general business descriptions.
 - No questions ("?"), no advice/CTAs or second-person reader address ("you", "your", "aap", "aapko", "aapke", "aapki"), no slogans, and no brochure/advertisement wording.
-- Hinglish (Slot 2): simple, grammatically correct everyday Hinglish with proper verb agreement (for example "kaam theek se ho gaya", "staff ka behaviour achha laga"); avoid awkward literal translations.
+- Hinglish (Slot 2): keep English nouns with correct Hindi verbs and simple word order (for example "staff ne achhe se samjhaya", "material achha laga", "kaam theek se ho gaya", "staff ka behaviour achha laga"); never use "abhi" as in "abhi satisfaction hai"; avoid awkward literal translations like "staff ki attentiveness ne ... banaya".
 - Output ONLY a valid JSON array of {variant_count} strings, no markdown:
 {json_example}{prev_section}"""
 
@@ -1657,6 +1877,10 @@ RULES:
                     return None, None, "addresses_reader"
                 if _BROCHURE_TONE_RE.search(fixed_text):
                     return None, None, "brochure_tone"
+                if _DESCRIPTIVE_LOCATION_RE.search(fixed_text):
+                    return None, None, "descriptive_location"
+                if _FLOWERY_WORDS_RE.search(fixed_text):
+                    return None, None, "flowery_words"
                 word_count = len(fixed_text.split())
                 if word_count < 22:
                     return None, None, "too_short"
@@ -1695,6 +1919,10 @@ RULES:
                     _RELATIVE_STORY_RE.search(v) for v in accepted_slots if v is not None
                 ):
                     return None, None, "relative_story_limit"
+                if overall_rating in (3, 4) and _has_friction_mention(fixed_text, _lang_scrub_patterns) and any(
+                    _has_friction_mention(v, _lang_scrub_patterns) for v in accepted_slots if v is not None
+                ):
+                    return None, None, "too_many_friction"
                 cand_closer_keys, cand_suffix = _extract_closer_markers(fixed_text)
                 if cand_closer_keys or cand_suffix:
                     for existing_rev in accepted_slots:
@@ -1877,7 +2105,10 @@ RULES:
             "avoid_words": avoid_str.split(", ") if avoid_str else [],
             "storyteller_context": _r2_context,
             "r1_opener": _r1_opener,
-            "r3_issue": _r3_issue
+            "r3_issue": _r3_issue,
+            "used_aspects": list(assigned_aspects),
+            "friction_theme": _chosen_friction_theme,
+            "friction_slot": friction_slot_idx,
         }
         
     return final_reviews
