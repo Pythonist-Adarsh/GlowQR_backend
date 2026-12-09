@@ -2915,7 +2915,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         # Verify additional brochure words ("rigorous", "world-class", "purposeful") also trigger brochure_tone
         bad_brochure_words = _mock_groq_response(
             '["I observed rigorous preparation and purposeful plating behind Paneer Tikka while polite servers kept our dinner order running smoothly tonight.", '
-            '"Yahan Aap Ka Dhaba par Dal Makhani ka taste achha laga aur staff ka behaviour bhi bahut calm aur respectful tha.", '
+            '"Yahan Aap Ka Dhaba par Dal Makhani ka taste sach mein bahut achha laga aur staff ka behaviour bhi bahut calm, helpful, aur respectful tha.", '
             '"I ordered Garlic Naan from this kitchen and experienced world-class dining comfort alongside crisp bread served hot to our table."]'
         )
         with patch.object(
@@ -2933,6 +2933,47 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         broch_reason = mock_broch_log.call_args.args[3]
         self.assertIn("slot1:brochure_tone", broch_reason)
         self.assertIn("slot3:brochure_tone", broch_reason)
+
+        # Verify "thank you" / "thanks to you" passes while "You should try this" is rejected
+        thanks_ok_batch = _mock_groq_response(
+            '["Thank you team, the haircut was neat and the stylist patiently listened to every detail before starting our appointment at the salon.", '
+            '"Yahan Haircut karwana kaafi smooth raha aur staff ka behaviour achha laga, aur kaam theek se ho gaya bina kisi wait kiye.", '
+            '"Thanks to you guys at the front desk, my Haircut styling session started on time and finished neatly without any unnecessary waiting delays today."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=thanks_ok_batch,
+        ) as mock_thanks_ok, patch.object(groq_service, "_log_ai_event"):
+            dbg_thanks = await groq_service.generate_reviews(
+                business_name="Velvet Trim Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                return_debug=True,
+            )
+        mock_thanks_ok.assert_called_once()
+        self.assertEqual(dbg_thanks["fallback_used_count"], 0)
+
+        you_should_try = _mock_groq_response(
+            '["You should try this place because the haircut was neat and the stylist took steady care throughout the whole appointment here.", '
+            '"Yahan Haircut karwana kaafi smooth raha aur staff ka behaviour achha laga, aur kaam theek se ho gaya bina kisi wait kiye.", '
+            '"I booked my styling slot early and left happy with the clean scissor trim and calm service from the front desk."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=you_should_try,
+        ), patch.object(groq_service, "_log_ai_event") as mock_you_log:
+            await groq_service.generate_reviews(
+                business_name="Velvet Trim Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+            )
+        self.assertIn("slot1:addresses_reader", mock_you_log.call_args.args[3])
 
 
 if __name__ == "__main__":

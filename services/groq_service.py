@@ -633,6 +633,11 @@ _ADDRESSES_READER_RE = _re_mod.compile(
     _re_mod.IGNORECASE,
 )
 
+_HARMLESS_THANKS_RE = _re_mod.compile(
+    r"\b(?:thank\s+you|thanks\s+to\s+you)\b",
+    _re_mod.IGNORECASE,
+)
+
 _BROCHURE_TONE_RE = _re_mod.compile(
     r"\b(?:"
     r"rigorous|purposeful|unparalleled|"
@@ -650,6 +655,7 @@ _BROCHURE_TONE_RE = _re_mod.compile(
 
 def _has_reader_address(text: str, scrub_patterns: list = None) -> bool:
     clean_text = _scrub_supplied_terms(text, scrub_patterns) if scrub_patterns else (text or "")
+    clean_text = _HARMLESS_THANKS_RE.sub(" ", clean_text)
     return bool(_ADDRESSES_READER_RE.search(clean_text))
 
 

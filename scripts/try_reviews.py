@@ -50,6 +50,14 @@ SAMPLE_BUSINESSES = [
         "area_locality": "Malviya Nagar",
         "selected_items": ["General Consultation", "Health Checkup"],
     },
+    {
+        "business_name": "Sample Coaching Institute",
+        "category": "coaching institute",
+        "business_type": "service",
+        "city": "Kota",
+        "area_locality": "Talwandi",
+        "selected_items": ["NEET Coaching", "Mock Test Series"],
+    },
 ]
 
 DEFAULT_RATINGS = (5, 4, 2)
@@ -175,6 +183,9 @@ async def main() -> None:
     english_with_hindi: list[str] = []
     hinglish_not_hinglish: list[str] = []
     invented_hits: list[str] = []
+    questions_found: list[str] = []
+    reader_address_found: list[str] = []
+    brochure_found: list[str] = []
     opening_map: dict[str, set[str]] = {}
     opening_labels: dict[str, list[str]] = {}
 
@@ -264,6 +275,12 @@ async def main() -> None:
                         hinglish_not_hinglish.append(f"{label} (hi_tokens={hi_count})")
                     if groq_service._has_invented_time_day_or_event(rev, allowed_blob):
                         invented_hits.append(f"{label}:time_day_event")
+                    if "?" in rev:
+                        questions_found.append(label)
+                    if groq_service._has_reader_address(rev, scrub_patterns):
+                        reader_address_found.append(label)
+                    if groq_service._BROCHURE_TONE_RE.search(rev):
+                        brochure_found.append(label)
                     if groq_service._find_invented_specific_hits(
                         [rev],
                         effective_category=biz["category"],
@@ -302,6 +319,9 @@ async def main() -> None:
     print(f"  English slots w/ Hindi:  {english_with_hindi}")
     print(f"  Hinglish <3 hi tokens:   {hinglish_not_hinglish}")
     print(f"  Invented specifics hits: {invented_hits}")
+    print(f"  Questions ('?') found:   {questions_found}")
+    print(f"  Reader address found:    {reader_address_found}")
+    print(f"  Brochure tone found:     {brochure_found}")
     print(f"  Repeated 3w across biz:  {repeated_cross_biz}")
 
 
