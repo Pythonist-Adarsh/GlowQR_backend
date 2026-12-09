@@ -221,17 +221,15 @@ class TestOnboardingPolishBackend(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("10 minutes", prompt_lower)
             self.assertNotIn("waiting time context", prompt_lower)
 
-        # Food business still receives the 10-minute waiting time context
+        # Food business receives the non-numeric busy-counter waiting time context (never "10 minutes")
         captured_food = {}
 
         def fake_create_food(**kwargs):
             captured_food["user_prompt"] = kwargs["messages"][1]["content"]
             return _mock_groq_response(
-                '["Fresh Paneer Tikka with warm service, though we waited around ten minutes.", '
-                '"Paneer Tikka kaafi tasty tha aur staff polite tha dinner ke time.", '
-                '"Good food quality overall and Paneer Tikka came out hot and crisp.", '
-                '"Paneer Tikka pasand aaya, weekend rush thoda tha par service sahi thi.", '
-                '"Nice family spot for Paneer Tikka with generous portions and clean tables."]'
+                '["Fresh Paneer Tikka with polite service, though the counter was slightly busy.", '
+                '"Paneer Tikka kaafi tasty tha aur service bhi bahut badhiya hai.", '
+                '"Good food quality overall and Paneer Tikka came out hot and crisp."]'
             )
 
         with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_create_food), \
@@ -244,14 +242,15 @@ class TestOnboardingPolishBackend(unittest.IsolatedAsyncioTestCase):
                 selected_items=["Paneer Tikka"],
                 plan="premium",
             )
-        self.assertIn("Waiting time context: around 10 minutes", captured_food["user_prompt"])
+        self.assertIn("Waiting time context: a slightly busy counter and short wait", captured_food["user_prompt"])
+        self.assertNotIn("10 minutes", captured_food["user_prompt"].lower())
 
     async def test_food_retry_filter_category_aware_hotel_spa_and_salon(self):
         # 1) Hotel allows breakfast / food / dining / taste words
         hotel_reviews = (
-            '["Loved the breakfast spread and clean rooms at this hotel.", '
-            '"Morning breakfast ka taste aur dining service kaafi acchi thi.", '
-            '"Spacious rooms and attentive food service throughout our stay."]'
+            '["Loved the generous breakfast spread, clean rooms, and attentive reception staff during our calm overnight stay at this welcoming city hotel property.", '
+            '"Morning breakfast ka taste aur dining service yahan par kaafi acchi thi, aur poora room stay aur check-in process bhi kaafi neat aur smooth laga.", '
+            '"Spacious clean rooms, polite housekeeping, and attentive food service throughout our entire comfortable stay kept everything completely effortless from arrival until check-out."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -296,9 +295,9 @@ class TestOnboardingPolishBackend(unittest.IsolatedAsyncioTestCase):
 
         # 3) Spa mentioning "ambience" passes without retry
         spa_reviews = (
-            '["Calm ambience and relaxing massage therapy session at this spa.", '
-            '"Spa ka ambience aur therapy session kaafi soothing tha.", '
-            '"Peaceful ambience and skilled therapists made our spa visit refreshing."]'
+            '["Calm ambience, soothing lighting, and a relaxing massage session at this welcoming spa left me feeling genuinely refreshed after a demanding schedule.", '
+            '"Yahan ka ambience aur aroma treatment sach mein kaafi soothing raha, aur poore staff team ne bahut polite, patient, aur calm support diya.", '
+            '"Friendly therapists, tidy treatment rooms, and refreshing wellness care made the entire spa visit feel unhurried, peaceful, and deeply comfortable right from arrival."]'
         )
         with patch.object(
             groq_service.client.chat.completions,

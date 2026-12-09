@@ -4,6 +4,7 @@ from database import get_db
 import models
 import models_ai
 from services.groq_service import client
+import asyncio
 import json
 import logging
 
@@ -55,7 +56,8 @@ async def extract_ai_profile(db: Session = Depends(get_db)):
     """
     
     try:
-        response = client.chat.completions.create(
+        response = await asyncio.to_thread(
+            client.chat.completions.create,
             model="openai/gpt-oss-20b",
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3,

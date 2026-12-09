@@ -2,10 +2,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request, BackgroundTasks
 from sqlalchemy.orm import Session
 from database import get_db
 import models, schemas
+import os
+import random
 import secrets
 import hashlib
 from datetime import datetime, timezone, timedelta
-from services.groq_service import generate_reviews
+from services.groq_service import generate_reviews, normalize_review_text, hash_review_text
 from services.email_service import send_negative_feedback_alert, send_low_rating_alert_email
 from services.review_bomb_detector import ReviewBombDetector
 from sqlalchemy import func
@@ -44,8 +46,9 @@ def get_qr_page_data(slug: str, db: Session = Depends(get_db)):
         "tagline": business.tagline or "",
         "brand_color": business.primary_color,
         "logo_url": business.logo_url,
-        "address": business.address or "",
-        "city": business.city or "",
+        "address": getattr(business, "address", None) or "",
+        "city": getattr(business, "city", None) or "",
+        "area_locality": getattr(business, "area_locality", None) or "",
         "plan": plan,
         "website": getattr(business, 'website_url', getattr(business, 'website', '')),
         "instagram_url": getattr(business, 'instagram_url', ''),
@@ -57,7 +60,7 @@ def get_qr_page_data(slug: str, db: Session = Depends(get_db)):
         "business_type": getattr(business, "business_type", None),
         "negative_filter_enabled": business.negative_filter_enabled,
         "review_language": business.review_language,
-        "ai_variant_count": business.ai_variant_count or 3,
+        "ai_variant_count": min(business.ai_variant_count or 3, 3),
         "welcome_message": business.welcome_message or "",
         "animation_style": business.animation_style,
         "seasonal_theme": business.seasonal_theme,
@@ -129,21 +132,209 @@ def record_scan(record: schemas.ScanRecordCreate, request: Request, db: Session 
         db.commit()
         return {"session_id": scan.session_id, "recorded": True}
 
+MAX_REFRESHES_PER_SESSION = 3
+MAX_BUSINESS_REVIEW_HISTORY = 60
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
+DEFAULT_LOCATION_MENTIONS_PER_DAY = 2
+DEFAULT_LOCATION_MENTION_PROBABILITY = 0.3
+
+
+def _get_location_mentions_per_day() -> int:
+    raw = (os.getenv("LOCATION_MENTIONS_PER_DAY") or "").strip()
+    if raw:
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            pass
+    return DEFAULT_LOCATION_MENTIONS_PER_DAY
+
+
+def _get_location_mention_probability() -> float:
+    raw = (os.getenv("LOCATION_MENTION_PROBABILITY") or "").strip()
+    if raw:
+        try:
+            return min(1.0, max(0.0, float(raw)))
+        except ValueError:
+            pass
+    return DEFAULT_LOCATION_MENTION_PROBABILITY
+
+
+def _now_ist() -> datetime:
+    return datetime.now(IST_TZ)
+
+
+def _scan_is_on_ist_date(scanned_at, target_ist_date) -> bool:
+    if not isinstance(scanned_at, datetime):
+        return False
+    dt = scanned_at if scanned_at.tzinfo is not None else scanned_at.replace(tzinfo=timezone.utc)
+    return dt.astimezone(IST_TZ).date() == target_ist_date
+
+
+def _decide_location_mention_for_session(db: Session, scan, business_id) -> bool:
+    """Decide once per scan session whether location mention is allowed under today's IST budget."""
+    if scan is not None:
+        logs = dict(getattr(scan, "step_logs", None) or {})
+        existing = logs.get("location_mention")
+        if isinstance(existing, bool):
+            return existing
+
+    mentions_per_day = _get_location_mentions_per_day()
+    probability = _get_location_mention_probability()
+
+    used_today = 0
+    if business_id is not None and mentions_per_day > 0:
+        now_ist = _now_ist()
+        today_ist_date = now_ist.date()
+        ist_day_start_utc = now_ist.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+        # Prefilter with a 12h buffer in SQL, then match exact IST calendar day & JSON flag in Python.
+        query_cutoff = ist_day_start_utc - timedelta(hours=12)
+        recent_scans = (
+            db.query(models.ScanEvent)
+            .filter(
+                models.ScanEvent.business_id == business_id,
+                models.ScanEvent.scanned_at >= query_cutoff,
+            )
+            .all()
+        )
+        for row in recent_scans:
+            if not _scan_is_on_ist_date(getattr(row, "scanned_at", None), today_ist_date):
+                continue
+            row_logs = getattr(row, "step_logs", None)
+            if isinstance(row_logs, dict) and row_logs.get("location_mention") is True:
+                used_today += 1
+
+    allowed = (random.random() < probability) if used_today < mentions_per_day else False
+
+    if scan is not None:
+        updated_logs = dict(getattr(scan, "step_logs", None) or {})
+        updated_logs["location_mention"] = allowed
+        scan.step_logs = updated_logs
+        db.commit()
+
+    return allowed
+
+
 @router.post("/api/scan/generate-review")
 async def generate_review_endpoint(req: schemas.ReviewGenerationRequest, db: Session = Depends(get_db)):
-    variants = await generate_reviews(
+    refresh_count = 0
+    scan = None
+    if req.session_id:
+        query = db.query(models.ScanEvent).filter(models.ScanEvent.session_id == req.session_id)
+        if req.is_refresh:
+            query = query.with_for_update()
+        scan = query.first()
+        if scan:
+            logs = dict(scan.step_logs or {})
+            refresh_count = int(logs.get("refresh_count", 0) or 0)
+
+    if req.is_refresh:
+        if not req.session_id or not scan:
+            raise HTTPException(
+                status_code=400,
+                detail="Valid scan session is required to refresh suggestions.",
+            )
+        if refresh_count >= MAX_REFRESHES_PER_SESSION:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Maximum {MAX_REFRESHES_PER_SESSION} refreshes reached for this session.",
+            )
+        refresh_count += 1
+        updated_logs = dict(scan.step_logs or {})
+        updated_logs["refresh_count"] = refresh_count
+        scan.step_logs = updated_logs
+        db.commit()
+
+    business = None
+    business_id = None
+    business_recent_reviews = []
+    qr_code = db.query(models.QRCode).filter(models.QRCode.slug == req.qr_slug).first()
+    if qr_code and isinstance(getattr(qr_code, "business_id", None), int):
+        business_id = qr_code.business_id
+        business = db.query(models.Business).filter(models.Business.id == business_id).first()
+        history_rows = (
+            db.query(models.GeneratedReviewHistory)
+            .filter(models.GeneratedReviewHistory.business_id == business_id)
+            .order_by(models.GeneratedReviewHistory.created_at.desc(), models.GeneratedReviewHistory.id.desc())
+            .limit(MAX_BUSINESS_REVIEW_HISTORY)
+            .all()
+        )
+        business_recent_reviews = [
+            row.normalized_text for row in history_rows if getattr(row, "normalized_text", None)
+        ]
+
+    effective_city = (getattr(business, "city", None) if business else None) or req.city
+    effective_area = (getattr(business, "area_locality", None) if business else None) or req.area_locality
+    effective_category = req.category or (getattr(business, "category", None) if business else "") or ""
+    effective_label = req.category_label or (getattr(business, "category_label", None) if business else None)
+    effective_btype = req.business_type or (getattr(business, "business_type", None) if business else None)
+    budget_business_id = business_id if business_id is not None else getattr(scan, "business_id", None)
+    allow_location_mention = _decide_location_mention_for_session(db, scan, budget_business_id)
+
+    gen_result = await generate_reviews(
         business_name=req.business_name,
-        category=req.category,
+        category=effective_category,
         overall_rating=req.overall_rating,
         selected_items=req.selected_items,
         plan=req.plan,
-        city=req.city,
+        city=effective_city,
         session_id=req.session_id,
-        category_label=req.category_label,
-        business_type=req.business_type,
+        return_debug=True,
+        category_label=effective_label,
+        business_type=effective_btype,
+        previous_reviews=req.previous_reviews if req.is_refresh else None,
+        area_locality=effective_area,
+        business_recent_reviews=business_recent_reviews,
+        allow_location_mention=allow_location_mention,
     )
-    
-    return {"variants": variants, "language": req.language}
+
+    if isinstance(gen_result, dict):
+        variants = gen_result.get("reviews", [])
+        ai_generated = gen_result.get("ai_generated_reviews", [])
+    else:
+        variants = list(gen_result or [])
+        ai_generated = []
+
+    if business_id is not None and ai_generated:
+        for ai_text in ai_generated:
+            norm = normalize_review_text(ai_text)
+            if not norm:
+                continue
+            db.add(
+                models.GeneratedReviewHistory(
+                    business_id=business_id,
+                    normalized_text=norm,
+                    text_hash=hash_review_text(norm),
+                )
+            )
+        db.commit()
+
+        keep_ids = [
+            row_id
+            for (row_id,) in (
+                db.query(models.GeneratedReviewHistory.id)
+                .filter(models.GeneratedReviewHistory.business_id == business_id)
+                .order_by(models.GeneratedReviewHistory.created_at.desc(), models.GeneratedReviewHistory.id.desc())
+                .limit(MAX_BUSINESS_REVIEW_HISTORY)
+                .all()
+            )
+        ]
+        if len(keep_ids) >= MAX_BUSINESS_REVIEW_HISTORY:
+            (
+                db.query(models.GeneratedReviewHistory)
+                .filter(
+                    models.GeneratedReviewHistory.business_id == business_id,
+                    ~models.GeneratedReviewHistory.id.in_(keep_ids),
+                )
+                .delete(synchronize_session=False)
+            )
+            db.commit()
+
+    return {
+        "variants": variants,
+        "language": req.language,
+        "refreshes_used": refresh_count,
+        "refreshes_remaining": max(0, MAX_REFRESHES_PER_SESSION - refresh_count),
+    }
 
 @router.post("/api/scan/feedback")
 def submit_feedback(feedback: schemas.FeedbackSubmitCreate, db: Session = Depends(get_db)):
