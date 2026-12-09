@@ -248,9 +248,9 @@ class TestOnboardingPolishBackend(unittest.IsolatedAsyncioTestCase):
     async def test_food_retry_filter_category_aware_hotel_spa_and_salon(self):
         # 1) Hotel allows breakfast / food / dining / taste words
         hotel_reviews = (
-            '["Loved the breakfast spread and clean rooms at this hotel.", '
-            '"Morning breakfast ka taste aur dining service kaafi acchi thi.", '
-            '"Spacious rooms and attentive food service throughout our stay."]'
+            '["Loved the generous breakfast spread, clean rooms, and attentive reception staff during our calm overnight stay at this welcoming city hotel property.", '
+            '"Morning breakfast ka taste aur dining service yahan par kaafi acchi thi, aur poora room stay aur check-in process bhi kaafi neat aur smooth laga.", '
+            '"Spacious clean rooms, polite housekeeping, and attentive food service throughout our entire comfortable stay kept everything completely effortless from arrival until check-out."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -295,9 +295,9 @@ class TestOnboardingPolishBackend(unittest.IsolatedAsyncioTestCase):
 
         # 3) Spa mentioning "ambience" passes without retry
         spa_reviews = (
-            '["Calm ambience and relaxing massage session at this spa.", '
-            '"Yahan ka ambience aur aroma treatment kaafi soothing raha, staff polite tha.", '
-            '"Friendly therapists and refreshing wellness experience overall."]'
+            '["Calm ambience, soothing lighting, and a relaxing massage session at this welcoming spa left me feeling genuinely refreshed after a demanding schedule.", '
+            '"Yahan ka ambience aur aroma treatment sach mein kaafi soothing raha, aur poore staff team ne bahut polite, patient, aur calm support diya.", '
+            '"Friendly therapists, tidy treatment rooms, and refreshing wellness care made the entire spa visit feel unhurried, peaceful, and deeply comfortable right from arrival."]'
         )
         with patch.object(
             groq_service.client.chat.completions,

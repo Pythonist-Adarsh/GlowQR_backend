@@ -30,19 +30,19 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
     async def test_invented_specifics_coaching_mock_tests_labs_and_time_retried(self):
         # 1) Coaching review with "mock tests" or "practical labs" retries, clean review on retry 2 passes
         bad_mock_tests = (
-            '["Great NEET coaching with regular mock tests and clear concepts.", '
-            '"NEET preparation kaafi helpful rahi aur guidance bhi acchi hai.", '
-            '"Structured teaching and regular doubt clearing for NEET students."]'
+            '["Great NEET coaching with regular mock tests, patient doubt clearing, supportive faculty members, and steady classroom guidance every single session at this academy.", '
+            '"NEET preparation yahan par kaafi helpful rahi aur poore faculty team ki guidance bhi sach mein kaafi acchi, clear, aur supportive hai.", '
+            '"Structured teaching methods, calm classroom pacing, and regular doubt clearing for NEET students made the entire study schedule feel smooth and organized."]'
         )
         bad_labs = (
-            '["Good NEET classes and practical labs for extra practice.", '
-            '"NEET preparation kaafi helpful rahi aur guidance bhi acchi hai.", '
-            '"Structured teaching and regular doubt clearing for NEET students."]'
+            '["Good NEET classes and practical labs for extra practice alongside patient mentoring, steady faculty feedback, and organized classroom scheduling throughout the batch.", '
+            '"NEET preparation yahan par kaafi helpful rahi aur poore faculty team ki guidance bhi sach mein kaafi acchi, clear, aur supportive hai.", '
+            '"Structured teaching methods, calm classroom pacing, and regular doubt clearing for NEET students made the entire study schedule feel smooth and organized."]'
         )
         clean_coaching = (
-            '["Clear concepts and supportive teachers for our NEET batch.", '
-            '"NEET ka syllabus kaafi ache se cover hua aur faculty bhi helpful hai.", '
-            '"Structured teaching and regular doubt clearing for NEET students."]'
+            '["Clear concepts, patient explanations, and supportive teachers for our NEET batch made difficult topics feel straightforward from the very first class at this institute.", '
+            '"NEET ka syllabus yahan par kaafi ache se cover hua aur poore faculty members ka support aur guidance sach mein kaafi helpful hai.", '
+            '"Structured teaching methods, calm classroom pacing, and regular doubt clearing for NEET students made the entire study schedule feel smooth and organized."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -79,9 +79,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
     async def test_invented_specifics_jewellery_gold_chain_and_selected_item_override(self):
         bad_gold = (
-            '["Loved the Bridal Set and shiny gold chain designs here.", '
-            '"Bridal Set ka design aur staff behaviour kaafi accha tha.", '
-            '"Polite staff helped us pick a lovely Bridal Set today."]'
+            '["Loved the Bridal Set and shiny gold chain designs here, along with patient guidance, tidy counter layout, and calm help from staff members.", '
+            '"Bridal Set ka design aur poore staff team ka behaviour yahan par sach mein kaafi accha tha, aur unhone har detail aaram se dikhayi.", '
+            '"Polite staff helped us pick a lovely Bridal Set today with unhurried attention, clear styling suggestions, and welcoming support across the whole store."]'
         )
         # Rejected when selected_items does not include gold
         with patch.object(
@@ -104,16 +104,16 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             res_fallback,
             [
                 "Fallback jewellery review",
-                "Bridal Set ka design aur staff behaviour kaafi accha tha.",
-                "Polite staff helped us pick a lovely Bridal Set today.",
+                "Bridal Set ka design aur poore staff team ka behaviour yahan par sach mein kaafi accha tha, aur unhone har detail aaram se dikhayi.",
+                "Polite staff helped us pick a lovely Bridal Set today with unhurried attention, clear styling suggestions, and welcoming support across the whole store.",
             ],
         )
 
         # Allowed on first attempt when selected_items is "Gold Chain"
         allowed_gold = (
-            '["Loved the Gold Chain collection and helpful staff at this store.", '
-            '"Gold Chain ka finish aur design kaafi pasand aaya.", '
-            '"Polite staff guided us well while picking a Gold Chain."]'
+            '["Loved the Gold Chain collection and helpful staff at this store, who explained each piece clearly and gave us plenty of time to compare.", '
+            '"Gold Chain ka finish aur poora design kaafi pasand aaya, aur yahan ke staff ka calm guidance poore visit ko kaafi easy banata hai.", '
+            '"Polite staff guided us well while picking a Gold Chain, keeping the counter organized and answering practical questions without any rush or pressure."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -133,9 +133,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
     async def test_invented_specifics_nonfood_mazedar_rejected_and_house_of_aadayein_passes(self):
         bad_mazedar = (
-            '["Helpful teachers and clear explanation for NEET classes.", '
-            '"NEET preparation kaafi mazedar aur smooth rahi yahan.", '
-            '"Good faculty support and consistent NEET classes."]'
+            '["Helpful teachers and clear explanation for NEET classes kept doubts sorted early while maintaining calm pacing and steady support for every student present.", '
+            '"NEET preparation yahan par kaafi mazedar aur smooth rahi, aur poore faculty team ne bhi har concept ko bahut ache se support kiya.", '
+            '"Good faculty support and consistent NEET classes helped everyone stay focused, follow structured explanations comfortably, and review tough topics without confusion in class."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -156,17 +156,17 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             res,
             [
-                "Helpful teachers and clear explanation for NEET classes.",
+                "Helpful teachers and clear explanation for NEET classes kept doubts sorted early while maintaining calm pacing and steady support for every student present.",
                 "Fallback NEET review",
-                "Good faculty support and consistent NEET classes.",
+                "Good faculty support and consistent NEET classes helped everyone stay focused, follow structured explanations comfortably, and review tough topics without confusion in class.",
             ],
         )
 
         # House of Aadayein exact variants pass on first try
         aadayein_reviews = (
-            '["Stopped by, and the friendly staff guided me through a wide range of Hand Bags.", '
-            '"Inki designs kaafi achhi hain aur maine ek stylish Hand Bag bhi kharidi, jo match karti hai.", '
-            '"Warm staff and thoughtful collection of Hand Bags for everyday styling."]'
+            '["Stopped by, and the friendly staff guided me through a wide range of Hand Bags with patient care and clean styling displays across the counter.", '
+            '"Inki designs kaafi achhi hain aur maine ek stylish Hand Bag bhi kharidi, jo daily outfits ke saath kaafi nicely match karti hai.", '
+            '"Warm staff and thoughtful collection of Hand Bags for everyday styling made browsing comfortable, relaxed, and easy without feeling pressured at the desk."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -191,14 +191,14 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertIn("dobara nahi aana hoga", sys_low)
 
         bad_gendered = (
-            '["Helpful staff and clear guidance for NEET prep.", '
-            '"Agli baar bhi yahan zaroor aaungi NEET batch ke liye.", '
-            '"Consistent classes and good atmosphere for NEET."]'
+            '["Helpful staff and clear guidance for NEET prep ensured every basic question received an accurate answer without rushing through the admission desk.", '
+            '"Agli baar bhi yahan zaroor aaungi NEET batch ke liye kyunki faculty ka support, clear explanation, aur study planning sach mein kaafi accha hai.", '
+            '"Consistent classes and good atmosphere for NEET kept our daily study routine steady with attentive teachers and organized communication from the front office."]'
         )
         neutral_ok = (
-            '["Helpful staff and clear guidance for NEET prep.", '
-            '"NEET preparation ke liye dubara yahan aana pasand hoga aur guidance kaafi accha hai.", '
-            '"Consistent classes and good atmosphere for NEET."]'
+            '["Helpful staff and clear guidance for NEET prep ensured every basic question received an accurate answer without rushing through the admission desk.", '
+            '"NEET preparation ke liye dubara yahan aana pasand hoga kyunki yahan ke teachers ka guidance aur support kaafi accha aur reliable hai.", '
+            '"Consistent classes and good atmosphere for NEET kept our daily study routine steady with attentive teachers and organized communication from the front office."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -218,9 +218,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Exhausting all 3 retries with "chahunga" returns fallback
         bad_chahunga = (
-            '["Staff response stayed slow during NEET enquiry.", '
-            '"Poor communication ki wajah se dobara nahi lena chahunga.", '
-            '"Disorganised scheduling for NEET students."]'
+            '["Staff response stayed slow during NEET enquiry, and poor follow-through at the front desk left simple scheduling questions unresolved despite asking politely.", '
+            '"Poor communication ki wajah se dobara yahan admission nahi lena chahunga kyunki front desk staff ki responsiveness aur overall coordination kaafi weak laga.", '
+            '"Disorganised scheduling for NEET students caused avoidable confusion at arrival while counter updates remained completely vague, slow, and unhelpful across the entire inquiry."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -241,9 +241,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             res_fb,
             [
-                "Staff response stayed slow during NEET enquiry.",
+                "Staff response stayed slow during NEET enquiry, and poor follow-through at the front desk left simple scheduling questions unresolved despite asking politely.",
                 "Fallback neutral review",
-                "Disorganised scheduling for NEET students.",
+                "Disorganised scheduling for NEET students caused avoidable confusion at arrival while counter updates remained completely vague, slow, and unhelpful across the entire inquiry.",
             ],
         )
 
@@ -378,11 +378,11 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         # 1) 1 bad of 3 variants keeps the 2 clean originals and asks for ONLY 1 replacement
         prompts_seen = []
         attempt1_three = (
-            '["Original clean NEET review one from student.", '
-            '"Agli baar bhi yahan zaroor aaungi NEET batch ke liye.", '
-            '"Original clean NEET review three with great clarity."]'
+            '["Original clean NEET review one from student who appreciated clear concept notes, patient doubt resolution, and calm classroom pacing throughout the coaching batch.", '
+            '"Agli baar bhi yahan zaroor aaungi NEET batch ke liye kyunki faculty ka support aur study planning sach mein kaafi accha raha.", '
+            '"Original clean NEET review three with great clarity, organized doubt support, and attentive teachers who explained tough exam concepts patiently during class."]'
         )
-        replacement_one = '["NEET preparation ke liye dubara yahan aana pasand hoga aur guidance kaafi accha hai."]'
+        replacement_one = '["NEET preparation ke liye dubara yahan aana pasand hoga kyunki faculty ki guidance, study clarity, aur regular support kaafi accha aur reliable hai."]'
 
         def fake_partial(**kwargs):
             prompts_seen.append(kwargs["messages"][1]["content"])
@@ -402,19 +402,19 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(len(prompts_seen), 2)
         self.assertIn("only 1 new replacement", prompts_seen[1].lower())
-        self.assertIn("Original clean NEET review one from student.", res)
-        self.assertIn("Original clean NEET review three with great clarity.", res)
-        self.assertIn("NEET preparation ke liye dubara yahan aana pasand hoga aur guidance kaafi accha hai.", res)
+        self.assertIn("Original clean NEET review one from student", res[0])
+        self.assertIn("Original clean NEET review three with great clarity", res[2])
+        self.assertIn("NEET preparation ke liye dubara yahan aana pasand hoga", res[1])
         self.assertEqual(len(res), 3)
         self.assertEqual(len(set(res)), 3)
 
         # 2) If that 1 bad slot keeps failing across 2 extra attempts, ONLY that 1 slot uses fallback
         attempt1_one_bad_mock = (
-            '["Original one for NEET coaching here.", '
-            '"NEET ka syllabus aur notes kaafi accha tha.", '
-            '"Original three with mock tests invention."]'
+            '["Original one for NEET coaching here offered steady classroom structure, responsive teachers, patient explanations, and transparent guidance on every topic covered this term.", '
+            '"NEET ka syllabus aur notes yahan par kaafi accha tha, aur poore faculty team ne bhi har concept ko bahut aaram se samjhaaya.", '
+            '"Original three with mock tests invention plus extra practice worksheets that were never mentioned anywhere in the selected coaching services list here."]'
         )
-        still_bad = '["Still inventing mock tests on retry."]'
+        still_bad = '["Still inventing mock tests on retry alongside unverified practice sheets, weekly rankings, and extra coaching promises for this entire batch."]'
         with patch.object(
             groq_service.client.chat.completions,
             "create",
@@ -435,8 +435,14 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mock_p3.call_count, 3)
         self.assertEqual(len(res_partial_fb), 3)
         self.assertEqual(len(set(res_partial_fb)), 3)
-        self.assertEqual(res_partial_fb[0], "Original one for NEET coaching here.")
-        self.assertEqual(res_partial_fb[1], "NEET ka syllabus aur notes kaafi accha tha.")
+        self.assertEqual(
+            res_partial_fb[0],
+            "Original one for NEET coaching here offered steady classroom structure, responsive teachers, patient explanations, and transparent guidance on every topic covered this term.",
+        )
+        self.assertEqual(
+            res_partial_fb[1],
+            "NEET ka syllabus aur notes yahan par kaafi accha tha, aur poore faculty team ne bhi har concept ko bahut aaram se samjhaaya.",
+        )
         self.assertNotIn("mock tests", res_partial_fb[2].lower())
 
         # 3) All 3 bad on all 3 attempts still returns 3 valid non-duplicate items
@@ -465,9 +471,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
     async def test_jewellery_retail_hard_vs_soft_split(self):
         # Soft hits ("lightweight design", "handcrafted") pass on 1 call and never reject
         soft_only = (
-            '["Loved the lightweight design of this Hand Bag at the store.", '
-            '"Har handcrafted piece kaafi elegant aur badhiya hai daily styling ke liye.", '
-            '"Warm staff helped us browse the Hand Bag collection."]'
+            '["Loved the lightweight design of this Hand Bag at the store, backed by attentive counter staff and tidy shelf presentation across every section.", '
+            '"Har handcrafted piece yahan par kaafi elegant aur badhiya hai daily styling ke liye, aur team ne bhi aaram se options dikhaye.", '
+            '"Warm staff helped us browse the Hand Bag collection calmly while giving practical styling advice without any unnecessary sales push at the desk."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -488,13 +494,13 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Hard words ("metallic trim" and "gold chain") are rejected unless in selected_items
         hard_attempt = (
-            '["Sleek Clutch with shiny metallic trim at this store.", '
-            '"Yahan bhi gold chain aur Clutch counter kaafi accha tha.", '
-            '"Helpful staff and neat Clutch display at the store."]'
+            '["Sleek Clutch with shiny metallic trim at this store caught my eye immediately while polite staff kept the display neat and well organized.", '
+            '"Yahan par bhi gold chain aur Clutch counter kaafi accha tha, aur poore team ne har design kaafi patience ke saath dikhaya.", '
+            '"Helpful staff and neat Clutch display at the store made comparing everyday styles completely comfortable, clear, and unhurried from arrival to final billing."]'
         )
         clean_replacements = (
-            '["Sleek Clutch with neat stitching and modern look at this store.", '
-            '"Clutch ka finish aur warm service yahan kaafi badhiya hai."]'
+            '["Sleek Clutch with neat stitching and modern look at this store stood out right away with calm support from the counter team.", '
+            '"Clutch ka finish aur warm service yahan par kaafi badhiya hai, aur team har question ka clear jawab deti hai bina rush kiye."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -513,13 +519,16 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         joined_hard = " ".join(res_hard).lower()
         self.assertNotIn("metallic trim", joined_hard)
         self.assertNotIn("gold chain", joined_hard)
-        self.assertIn("Helpful staff and neat Clutch display at the store.", res_hard)
+        self.assertIn(
+            "Helpful staff and neat Clutch display at the store made comparing everyday styles completely comfortable, clear, and unhurried from arrival to final billing.",
+            res_hard,
+        )
 
         # Gold allowed when selected_items contains "Gold Chain"
         allowed_gold_pair = (
-            '["Lovely Gold Chain designs and attentive service at the store.", '
-            '"Yahan Gold Chain ka design aur staff behaviour kaafi badhiya hai.", '
-            '"Clean display and warm guidance while picking a Gold Chain."]'
+            '["Lovely Gold Chain designs and attentive service at the store made comparing different styles genuinely straightforward without any hurry or counter confusion.", '
+            '"Yahan Gold Chain ka design aur staff behaviour sach mein kaafi badhiya hai, aur unhone har piece ko kaafi patience ke saath dikhaya.", '
+            '"Clean display and warm guidance while picking a Gold Chain helped keep the entire visit organized, polite, and pleasant at every step."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -542,11 +551,11 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         from contextlib import redirect_stdout
 
         attempt1 = (
-            '["Loved the lightweight design of this Tote Bag.", '
-            '"Sleek gold chain Tote Bag with bright finish.", '
-            '"Each handcrafted Tote Bag looked neat at the store."]'
+            '["Loved the lightweight design of this Tote Bag along with calm assistance from staff members who kept the browsing desk well organized.", '
+            '"Sleek gold chain Tote Bag with bright finish aur yahan par counter ka support aur explanation bhi sach mein kaafi helpful aur clear tha.", '
+            '"Each handcrafted Tote Bag looked neat at the store, and courteous team members helped answer practical questions patiently right until smooth final checkout."]'
         )
-        attempt_bad_retry = '["Still includes gold chain on retry."]'
+        attempt_bad_retry = '["Still includes gold chain on retry while keeping friendly counter guidance, clean organized shelf display, and smooth checkout assistance at the store."]'
         buf = io.StringIO()
         with redirect_stdout(buf), patch.object(
             groq_service.client.chat.completions,
@@ -581,13 +590,13 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
     async def test_invented_nonfood_words_project_realworld_handson_marks(self):
         # Negative 1: "projects" and "hands-on" rejected on education when not in selected_items
         bad_edu = (
-            '["Good NEET coaching with real-world examples and projects here.", '
-            '"NEET preparation ke liye hands-on guidance kaafi helpful tha.", '
-            '"Supportive teachers and structured NEET classes for students."]'
+            '["Good NEET coaching with real-world examples and projects here, alongside calm classroom pacing and patient daily support from instructors during student doubt resolution.", '
+            '"NEET preparation ke liye hands-on guidance yahan par kaafi helpful tha, aur teachers ne har student ko bahut acha aur regular practice support diya.", '
+            '"Supportive teachers and structured NEET classes for students kept every session focused, clearly organized, and genuinely straightforward to follow right from day one."]'
         )
         clean_edu = (
-            '["Clear concepts and supportive teachers for NEET coaching here.", '
-            '"NEET preparation kaafi smooth raha aur teachers helpful hain."]'
+            '["Clear concepts and supportive teachers for NEET coaching here helped build confidence steadily across every tough topic without rushing through key fundamentals today.", '
+            '"NEET preparation yahan par kaafi smooth raha aur teachers kaafi helpful hain, jo har tricky topic ko step by step samjhate hain."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -609,9 +618,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Negative 2: "marks" and "project" rejected on other non-food (e.g. tax / ca firm)
         bad_marks = (
-            '["Clear GST Filing support and high marks for professionalism.", '
-            '"Clean GST Filing project handling aur smooth documentation raha.", '
-            '"Reliable GST Filing guidance and polite staff throughout."]'
+            '["Clear GST Filing support and high marks for professionalism made our entire compliance discussion orderly, calm, and simple from start to finish.", '
+            '"Clean GST Filing project handling aur smooth documentation raha yahan par, aur team ne har filing step ko bahut ache se samjhaaya.", '
+            '"Reliable GST Filing guidance and polite staff throughout ensured every compliance question received thoughtful, accurate answers without any needless counter delays at all."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -630,13 +639,16 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mock_log.call_args.args[2], "fallback")
         self.assertIn("nonfood_invented_specifics_exhausted", mock_log.call_args.args[3])
         self.assertIn("attempts=3", mock_log.call_args.args[3])
-        self.assertEqual(res_marks[2], "Reliable GST Filing guidance and polite staff throughout.")
+        self.assertEqual(
+            res_marks[2],
+            "Reliable GST Filing guidance and polite staff throughout ensured every compliance question received thoughtful, accurate answers without any needless counter delays at all.",
+        )
 
         # Positive 1: allowed when present in selected_items / business_name
         allowed_items = (
-            '["Practical Real-World Project guidance with attentive mentors here.", '
-            '"Hands-On workshop aur Real-World Project work kaafi clear raha.", '
-            '"Polite team and smooth Real-World Project coordination overall."]'
+            '["Practical Real-World Project guidance with attentive mentors here helped students follow tough concepts clearly while maintaining balanced pace across all classroom discussions.", '
+            '"Hands-On workshop aur Real-World Project work yahan par kaafi clear raha, aur faculty ne har practical step ko patience ke saath guide kiya.", '
+            '"Polite team and smooth Real-World Project coordination overall gave our entire batch reliable structure, transparent feedback, and comfortable learning pacing every single session."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -656,9 +668,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Positive 2: neutral words like "benchmark" / "mark" do not falsely trigger "marks"
         clean_tax = (
-            '["GST Filing met every benchmark for clarity and politeness.", '
-            '"Smooth GST Filing process aur staff kaafi cooperative tha.", '
-            '"Timely GST Filing assistance with clear documentation steps."]'
+            '["GST Filing met every benchmark for clarity and politeness, keeping our paperwork well structured while explaining compliance steps accurately at the desk.", '
+            '"Smooth GST Filing process yahan par kaafi systematic raha aur staff kaafi cooperative tha, jisne har query ko aaram se clear kiya.", '
+            '"Timely GST Filing assistance with clear documentation steps made the entire client consultation straightforward, transparent, reliable, and effortless for routine annual compliance."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -679,11 +691,11 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
     async def test_female_only_hinglish_validator(self):
         # Negative 1: "aayi" and "khush hui" rejected with reason female_only_hinglish
         bad_f1 = (
-            '["Polite staff and clean salon during my Haircut visit.", '
-            '"Yahan pehli baar aayi aur Haircut dekh kar bahut khush hui.", '
-            '"Quick appointment handling and neat Haircut styling today."]'
+            '["Polite staff and clean salon during my Haircut visit made the entire appointment feel calm, orderly, punctual, and comfortable from greeting through styling.", '
+            '"Yahan pehli baar aayi aur Haircut dekh kar bahut khush hui, aur poore team ka behaviour aur grooming assistance bhi kaafi respectful tha.", '
+            '"Quick appointment handling and neat Haircut styling today kept everything completely orderly while experienced, friendly stylists listened carefully to every minor preference."]'
         )
-        retry_f1 = '["Yahan pehli baar aayi aur Haircut dekh kar bahut khush hui."]'
+        retry_f1 = '["Yahan pehli baar aayi aur Haircut dekh kar bahut khush hui, kyunki poore team ne har choti detail ko bahut aaram se samjha."]'
         with patch.object(
             groq_service.client.chat.completions,
             "create",
@@ -708,11 +720,11 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Negative 2: "ayi" and "gayi" / "kar rahi thi" rejected with reason female_only_hinglish
         bad_f2 = (
-            '["Good Haircut service with attentive staff at the salon.", '
-            '"Shaam ko salon ayi aur Haircut ke baad jaldi ghar gayi.", '
-            '"Calm atmosphere and clean tools throughout our Haircut."]'
+            '["Good Haircut service with attentive staff at the salon helped keep the entire visit smooth, well paced, and easy from arrival onward.", '
+            '"Shaam ko salon ayi aur Haircut ke baad jaldi ghar gayi, lekin yahan ki service aur cleanliness sach mein kaafi badhiya aur smooth thi.", '
+            '"Calm atmosphere and clean tools throughout our Haircut made the entire chairside grooming session comfortable while stylists answered preferences clearly without hurry."]'
         )
-        retry_f2 = '["Shaam ko salon ayi aur Haircut ke baad jaldi ghar gayi."]'
+        retry_f2 = '["Shaam ko salon ayi aur Haircut ke baad jaldi ghar gayi, lekin yahan ka poore staff team aur chairside atmosphere kaafi badhiya tha."]'
         with patch.object(
             groq_service.client.chat.completions,
             "create",
@@ -736,9 +748,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Positive 1: neutral Hinglish ("thi", "rahi", "sahi", "chai") passes cleanly
         ok_neutral = (
-            '["Warm hospitality and neat Haircut setup at this salon.", '
-            '"Service achi thi, chai sahi lagi aur Haircut smooth raha.", '
-            '"Helpful staff and tidy stations during our Haircut visit."]'
+            '["Warm hospitality and neat Haircut setup at this welcoming salon gave our visit an unhurried rhythm supported closely by friendly styling guidance.", '
+            '"Service achi thi, chai sahi lagi aur Haircut smooth raha, aur yahan par poore team ne bina kisi hurry ke kaam kiya.", '
+            '"Helpful staff and tidy stations during our Haircut visit kept everything straightforward while matching all practical, everyday styling requests accurately right away."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -758,9 +770,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Positive 2: object-feminine "Hand Bag kharidi ... match karti hai" stays allowed
         ok_aadayein = (
-            '["Helpful staff showed a curated Hand Bag selection today.", '
-            '"Maine ek Hand Bag kharidi, jo daily outfits ke saath match karti hai aur kaafi badhiya bhi hai.", '
-            '"Clean display and polite guidance while picking a Hand Bag."]'
+            '["Helpful staff showed a curated Hand Bag selection today, letting me compare several neat finishes patiently without feeling rushed at the counter.", '
+            '"Maine ek Hand Bag kharidi, jo daily outfits ke saath match karti hai aur yahan ka behaviour aur collection dono kaafi badhiya bhi hai.", '
+            '"Clean display and polite guidance while picking a Hand Bag made comparing everyday pieces smooth, comfortable, and transparent from start to billing."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -780,11 +792,11 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
     async def test_abrupt_ending_validator(self):
         # Negative 1: no terminal punctuation
         no_punct = (
-            '["Polite staff and clean Haircut setup at this salon.", '
-            '"Haircut kaafi acha tha aur staff helpful raha", '
-            '"Smooth booking and calm vibe during our Haircut."]'
+            '["Polite staff and clean Haircut setup at this salon kept the appointment orderly, comfortable, and punctual from initial greeting to final trim.", '
+            '"Haircut kaafi acha tha aur yahan ke poore staff team ka behaviour bhi bahut helpful aur cooperative raha bina kisi rush ke", '
+            '"Smooth booking and calm vibe during our Haircut made the whole session genuinely relaxed, well structured, tidy, and pleasant for routine grooming."]'
         )
-        retry_np = '["Haircut kaafi acha tha aur staff helpful raha"]'
+        retry_np = '["Haircut kaafi acha tha aur yahan ke poore staff team ka behaviour bhi bahut helpful aur cooperative raha bina kisi rush ke"]'
         with patch.object(
             groq_service.client.chat.completions,
             "create",
@@ -856,9 +868,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Positive 1: "Highly recommended.", "Must visit!", "Zaroor aayein!" now pass
         good_2w_endings = (
-            '["Great Haircut and polite staff here. Highly recommended.", '
-            '"Haircut kaafi neat tha aur service fast thi. Zaroor aayein!", '
-            '"Clean chairs and welcoming vibe for Haircut. Must visit!"]'
+            '["Great Haircut and polite staff here made our appointment relaxed, organized, and completely smooth from the greeting right through styling. Highly recommended.", '
+            '"Haircut kaafi neat tha aur yahan ki poori team aur grooming service bhi bahut hi smooth, calm, aur fast thi. Zaroor aayein!", '
+            '"Clean chairs and welcoming vibe for Haircut gave us comfortable chairside pacing alongside steady, courteous guidance at every single step. Must visit!"]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -878,9 +890,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Positive 2: trailing emoji after . ! ? passes, plus Dr. abbreviation
         valid_endings = (
-            '["Consulted Dr. Mehta for Checkup at this neat clinic. 😊", '
-            '"Checkup kaafi smooth tha aur staff ne ache se guide kiya! 👍🏻", '
-            '"Clean waiting room and helpful reception. Will return again."]'
+            '["Consulted Dr. Mehta for Checkup at this neat clinic where courteous front-desk staff handled arrival smoothly and answered every practical scheduling question calmly. 😊", '
+            '"Checkup kaafi smooth tha aur yahan par poori team aur reception staff ne har step ko bahut ache se guide kiya aur wait bhi kam raha! 👍🏻", '
+            '"Clean waiting room and helpful reception kept the entire Checkup session orderly, reassuring, and easy to finish without confusion today. Will return again."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -901,9 +913,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
     async def test_max_one_relative_story_per_batch(self):
         # Negative 1: 2 relative stories ("Mama" + "Friend ke saath") -> keeps 1st, rejects 2nd
         two_stories = (
-            '["Mama suggested this salon and the Haircut turned out great.", '
-            '"Friend ke saath aaya aur Haircut ka experience kaafi smooth tha.", '
-            '"Clean setup and courteous staff during our Haircut visit."]'
+            '["Mama suggested this salon and the Haircut turned out great thanks to calm communication, steady grooming care, and attentive chairside manners today.", '
+            '"Friend ke saath aaya aur Haircut ka experience yahan par kaafi smooth tha, aur team ne har preference ko dhyan se samjha.", '
+            '"Clean setup and courteous staff during our Haircut visit kept everything punctual, neat, organized, and comfortable from reception check-in through final trim."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -926,11 +938,11 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Negative 2: 2nd relative story ("Bhabhi" + "Chacha") rejected even across partial retries
         story_attempt1 = (
-            '["Picked a Bridal Set for bhabhi and staff were very helpful.", '
-            '"Chacha ne bhi Bridal Set designs ki kaafi tareef ki yahan.", '
-            '"Warm staff and neat Bridal Set display at the store."]'
+            '["Picked a Bridal Set for bhabhi and staff were very helpful while showing delicate styling options calmly without rushing anyone at the counter.", '
+            '"Chacha ne bhi Bridal Set designs ki yahan par kaafi tareef ki, aur poori team ka guide karne ka tarika bahut acha tha.", '
+            '"Warm staff and neat Bridal Set display at the store made comparing several different matching pieces organized, straightforward, and pleasant from start."]'
         )
-        story_retry = '["Sister ke saath dobara Bridal Set dekhne aana accha laga."]'
+        story_retry = '["Sister ke saath dobara Bridal Set dekhne aana yahan kaafi accha laga, kyunki staff ne har design ko bahut patience se dikhaya."]'
         with patch.object(
             groq_service.client.chat.completions,
             "create",
@@ -956,11 +968,11 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Negative 3: "bhai" is detected as relative story on 2nd variant (word-boundary safe)
         bhai_stories = (
-            '["Mama suggested this salon for a neat Haircut today.", '
-            '"Mera bhai bhi Haircut ke liye yahan aaya aur pasand aaya.", '
-            '"Clean salon and polite stylists during our Haircut."]'
+            '["Mama suggested this salon for a neat Haircut today, and the stylist handled every preference carefully while keeping the session calm and relaxed.", '
+            '"Mera bhai bhi Haircut ke liye yahan aaya aur pasand aaya, kyunki poori team ne kaafi clean aur disciplined styling kaam kiya.", '
+            '"Clean salon and polite stylists during our Haircut ensured punctual seating, steady chairside pacing, tidy tools, and comfortable grooming care throughout the visit."]'
         )
-        bhai_retry = '["Mera bhai bhi Haircut ke liye yahan dobara aana chahega."]'
+        bhai_retry = '["Mera bhai bhi Haircut ke liye yahan dobara aana chahega kyunki stylists ka behavior aur grooming finish dono kaafi badhiya aur consistent hai."]'
         with patch.object(
             groq_service.client.chat.completions,
             "create",
@@ -985,9 +997,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Positive 1: exactly 1 relative story in batch passes on 1 call
         one_story = (
-            '["Visited with my wife for Haircut and really liked the calm setup.", '
-            '"Haircut ka finish kaafi neat tha aur staff polite raha.", '
-            '"Clean stations and smooth appointment flow for Haircut."]'
+            '["Visited with my wife for Haircut and really liked the calm setup, attentive styling team, and punctual chairside service throughout our appointment.", '
+            '"Haircut ka finish kaafi neat tha aur yahan ke poore staff ne har choti preference ko samajhkar kaafi polite tarike se kaam kiya.", '
+            '"Clean stations and smooth appointment flow for Haircut ensured zero confusion at the front counter and comfortable grooming from greeting until checkout."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -1007,9 +1019,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Positive 2: neutral substrings ("moment", "user-friendly", "family-friendly") do not count as relative stories
         neutral_words = (
-            '["Every moment during our Haircut visit felt relaxed and unhurried.", '
-            '"Booking process kaafi user-friendly tha aur Haircut neat raha.", '
-            '"Great family-friendly vibe and helpful stylists for Haircut."]'
+            '["Every moment during our Haircut visit felt thoroughly relaxed and unhurried while courteous stylists explained each grooming step clearly at the chair.", '
+            '"Booking process yahan par kaafi user-friendly tha aur Haircut bhi kaafi neat raha, aur poore staff team ka behaviour kaafi helpful aur supportive tha.", '
+            '"Great family-friendly vibe and helpful stylists for Haircut made our entire salon appointment straightforward, calm, tidy, and pleasant from start to billing."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -1312,9 +1324,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 captured["max_tokens"] = kwargs.get("max_tokens")
                 captured["user_prompt"] = kwargs["messages"][1]["content"]
                 return _mock_groq_response(
-                    '["Booked an evening table for Butter Chicken here. Service was quick and attentive throughout.", '
-                    '"Butter Chicken ka taste kaafi fresh tha aur service smooth rahi.", '
-                    '"Clean dining setup and warm staff made our lunch effortless."]'
+                    '["Booked an evening table for Butter Chicken here and appreciated the calm atmosphere alongside attentive, unhurried table hospitality from our friendly dining staff.", '
+                    '"Butter Chicken ka taste yahan par kaafi fresh tha aur poore table ke liye service bhi bahut smooth, warm, aur polite rahi.", '
+                    '"Clean dining setup and warm staff made choosing dishes effortless while every hot plate arrived promptly at the right temperature for us."]'
                 )
 
             with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_create), \
@@ -1336,12 +1348,13 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             for stale in ("20-60", "20–60", "60 words"):
                 self.assertNotIn(stale, up_low)
 
-        # Verify partial regen keeps max_tokens=660 and >40-word review truncates cleanly at last full sentence
+        # Verify partial regen keeps max_tokens=900 when >38-word reviews reject as too_long before 40-word truncation,
+        # while direct _truncate_to_last_sentence still truncates cleanly at last full sentence.
         long_3sent = (
             "Quick haircut and clean styling by the team at Glow Salon. "
             "The staff listened carefully to what I wanted and kept everything comfortable. "
             "Every single corner looked neat and I will surely come back next month with my colleagues for another round of grooming and care very soon."
-        )  # > 40 words total; first 2 sentences = 24 words
+        )  # > 38 words total; first 2 sentences = 24 words
         single_runon_45w = " ".join(["word"] * 44) + " end."
         partial_calls = []
 
@@ -1350,35 +1363,44 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             if len(partial_calls) == 1:
                 return _mock_groq_response(
                     '["' + long_3sent + '", '
-                    '"Haircut kaafi neat tha aur service time pe complete raha.", '
+                    '"Haircut kaafi neat tha aur yahan ke poore staff team ne har step ko time pe aur bade aaram se complete kiya.", '
                     '"' + single_runon_45w + '"]'
                 )
             return _mock_groq_response(
-                '["Polite staff and smooth Haircut session at Glow Salon today."]'
+                '["Quick haircut and clean styling by the attentive team at Glow Salon kept everything comfortable while experienced stylists followed every preference carefully.", '
+                '"Polite staff and smooth Haircut session at Glow Salon today made routine grooming genuinely straightforward with calm organization, neat chairs, and crisp finish."]'
             )
 
         with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_partial), \
              patch.object(groq_service, "_log_ai_event"):
-            res_trunc = await groq_service.generate_reviews(
+            dbg_trunc = await groq_service.generate_reviews(
                 business_name="Glow Salon",
                 category="salon",
                 business_type="service",
                 overall_rating=5,
                 selected_items=["Haircut"],
                 plan="basic",
+                return_debug=True,
             )
+        res_trunc = dbg_trunc["reviews"]
 
         self.assertEqual(partial_calls, [1400, 900])
+        self.assertIn("too_long", dbg_trunc["event_reason"])
         self.assertEqual(len(res_trunc), 3)
+        self.assertTrue(
+            res_trunc[0].startswith("Quick haircut and clean styling by the attentive team at Glow Salon")
+        )
+        self.assertLessEqual(len(res_trunc[0].split()), 38)
+        self.assertTrue(all(r.strip() for r in res_trunc))
+
+        # Direct helper check: truncates 47-word text at last full sentence <= 40 words, never cuts mid-sentence on run-on
+        trunc_kept, trunc_ok = groq_service._truncate_to_last_sentence(long_3sent, max_words=40)
+        self.assertTrue(trunc_ok)
         self.assertEqual(
-            res_trunc[0],
+            trunc_kept,
             "Quick haircut and clean styling by the team at Glow Salon. "
             "The staff listened carefully to what I wanted and kept everything comfortable.",
         )
-        self.assertLessEqual(len(res_trunc[0].split()), 40)
-        self.assertTrue(all(r.strip() for r in res_trunc))
-
-        # Direct helper check: never cuts mid-sentence and never returns empty for non-empty text
         kept, ok_flag = groq_service._truncate_to_last_sentence(single_runon_45w, max_words=40)
         self.assertFalse(ok_flag)
         self.assertEqual(kept, single_runon_45w)
@@ -1691,19 +1713,21 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # 2) Similarity + grammar checks reject ONLY the offending slot and regenerate just that slot
         prompts_seen = []
-        history_item = "Calm styling chair and gentle Haircut trimming by polite salon team."
+        history_item = (
+            "Calm styling chair and gentle Haircut trimming by polite salon team made the entire appointment feel comfortable, tidy, and properly paced from arrival."
+        )
 
         def fake_selective_regen(**kwargs):
             prompts_seen.append(kwargs["messages"][1]["content"])
             if len(prompts_seen) == 1:
                 return _mock_groq_response(
-                    '["Calm styling chair and gentle Haircut trimming by polite salon team.", '
-                    '"Yahan Haircut aur beard grooming kaafi neat raha aur staff helpful tha.", '
-                    '"Punctual appointment and very very neat Haircut finish."]'
+                    '["Calm styling chair and gentle Haircut trimming by polite salon team made the entire appointment feel comfortable, tidy, and properly paced from arrival.", '
+                    '"Yahan Haircut aur beard grooming kaafi neat raha aur poore staff team ka behaviour bhi bahut helpful, patient, calm, aur cooperative tha.", '
+                    '"Punctual appointment and very very neat Haircut finish accompanied by organized front desk handling, calm environment, clean tools, and attentive guidance throughout."]'
                 )
             return _mock_groq_response(
-                '["Warm greeting on arrival and clean Haircut finish in Gomti Nagar.", '
-                '"Quick Haircut check-in and steady service from the salon team."]'
+                '["Warm greeting on arrival and clean Haircut finish in Gomti Nagar gave us smooth chairside care without rushing through basic details today.", '
+                '"Quick Haircut check-in and steady service from the salon team kept everything predictable, comfortable, calm, and tidy from initial greeting through checkout."]'
             )
 
         with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_selective_regen), \
@@ -1783,7 +1807,10 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             db.add(qr)
             # Pre-seed 60 history rows to test pruning at 60
             for idx in range(MAX_BUSINESS_REVIEW_HISTORY):
-                txt = f"Unique seed review number {idx} covering distinct aspect alpha{idx} bravo{idx}."
+                txt = (
+                    f"Unique seed review number {idx} covering distinct aspect alpha{idx} bravo{idx} "
+                    f"alongside polite salon coordination, neat tools, steady pacing, and calm service without any delays."
+                )
                 db.add(models.GeneratedReviewHistory(
                     business_id=biz.id,
                     normalized_text=txt,
@@ -1811,7 +1838,10 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(step5_res["ai_variant_count"], 3)
 
             # Similarity exhaustion: Slot 1 AI passes, Slots 2 & 3 fail and use fallback; ONLY Slot 1 AI saved
-            seed_dup = "Unique seed review number 59 covering distinct aspect alpha59 bravo59."
+            seed_dup = (
+                "Unique seed review number 59 covering distinct aspect alpha59 bravo59 "
+                "alongside polite salon coordination, neat tools, steady pacing, and calm service without any delays."
+            )
             calls_hist = 0
 
             def fake_hist_partial(**kwargs):
@@ -1819,7 +1849,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 calls_hist += 1
                 if calls_hist == 1:
                     return _mock_groq_response(
-                        '["Smooth Haircut session near Gomti Nagar with polite staff.", '
+                        '["Smooth Haircut session near Gomti Nagar with polite staff kept everything relaxed, clean, comfortable, steady, and well paced from greeting to finish.", '
                         '"' + seed_dup + '", '
                         '"' + seed_dup + '"]'
                     )
@@ -1989,9 +2019,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         def capture_prompt(**kwargs):
             prompts_captured.append(kwargs["messages"][1]["content"])
             return _mock_groq_response(
-                '["Polite staff and neat Haircut styling with zero rush.", '
-                '"Yahan Haircut service kaafi smooth raha aur wait kam tha.", '
-                '"Clean salon setup and punctual Haircut appointment overall."]'
+                '["Polite staff and neat Haircut styling with zero rush made our entire salon visit relaxing, transparent, calm, and comfortable from greeting onward.", '
+                '"Yahan Haircut service kaafi smooth raha aur wait bilkul kam tha, aur poori team ne har detail ko bahut ache se samjhaaya.", '
+                '"Clean salon setup and punctual Haircut appointment overall kept the entire grooming visit well coordinated with clear guidance at the front counter."]'
             )
 
         with patch.object(groq_service.client.chat.completions, "create", side_effect=capture_prompt), \
@@ -2193,13 +2223,13 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         # 1) allow_location_mention=False rejects standalone city/area ("location_not_allowed"),
         #    keeps word-boundary safety ("goals" != "Goa"), and exempts business names containing city/area words.
         resp_not_allowed = _mock_groq_response(
-            '["Good Haircut and polite staff at Lucknow Spice Kitchen today.", '
-            '"Yahan Haircut achha tha par Lucknow mein traffic kaafi zyada laga.", '
-            '"Clean chairs and steady Grooming in Gomti Nagar without delay."]'
+            '["Good Haircut and polite staff at Lucknow Spice Kitchen today kept our entire grooming visit calm, punctual, and comfortable from greeting onward.", '
+            '"Yahan Haircut achha tha par Lucknow mein traffic kaafi zyada laga, lekin studio ke andar sab staff kaafi cooperative aur friendly the.", '
+            '"Clean chairs and steady Grooming in Gomti Nagar without delay made front counter booking effortless and kept expectations transparent until billing today."]'
         )
         retry_not_allowed = _mock_groq_response(
-            '["Haircut service kaafi smooth raha aur staff ne dhyan diya.", '
-            '"Calm studio setup and punctual Grooming session for our goals."]'
+            '["Haircut service yahan par kaafi smooth raha aur poore staff ne har minor requirement pe dhyan diya, jis se poori visit comfortable raha.", '
+            '"Calm studio setup and punctual Grooming session for our goals delivered steady everyday quality alongside respectful communication from reception right throughout arrival."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -2225,9 +2255,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Word-boundary substring check when city="Goa" -> "goals" is allowed, standalone "Goa" is rejected
         goa_bad = _mock_groq_response(
-            '["Focused salon care helped all my Haircut goals turn out neat.", '
-            '"Yahan Haircut achha raha aur goa mein bhi staff kaafi polite tha.", '
-            '"Tidy stations and calm Haircut service without any waiting."]'
+            '["Focused salon care helped all my Haircut goals turn out really neat while friendly stylists maintained steady pacing throughout our grooming visit.", '
+            '"Yahan Haircut achha raha aur goa mein bhi poore staff team kaafi polite tha, aur poore studio ki safai bhi bilkul sahi lagi.", '
+            '"Tidy stations and calm Haircut service without any waiting made checking in completely seamless and kept our appointment pleasant right until checkout."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -2250,13 +2280,13 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # 2) allow_location_mention=True: rejects BOTH city+area in one review and >1 location in batch ("location_over_limit")
         both_and_extra = _mock_groq_response(
-            '["Visited Gomti Nagar in Lucknow for a quick Haircut session.", '
-            '"Yahan Gomti Nagar branch mein Haircut kaafi smooth aur fast raha.", '
-            '"Friendly stylists gave a tidy Haircut in Lucknow this afternoon."]'
+            '["Visited Gomti Nagar in Lucknow for a quick Haircut session where attentive stylists handled preferences calmly from greeting right through final billing.", '
+            '"Yahan Gomti Nagar branch mein Haircut kaafi smooth aur fast raha, aur poore team ne har minor styling detail ache se follow ki.", '
+            '"Friendly stylists gave a tidy Haircut in Lucknow this afternoon while keeping our entire scheduled grooming session relaxed, calm, orderly, and well paced."]'
         )
         retry_over_limit = _mock_groq_response(
-            '["Clean styling chair and polite team for a neat Haircut.", '
-            '"Steady Grooming service with calm hospitality throughout."]'
+            '["Clean styling chair and polite team for a neat Haircut created a genuinely pleasant routine visit with clear, transparent counter guidance at arrival.", '
+            '"Steady Grooming service with calm hospitality throughout ensured our scheduled salon appointment finished right on time without any needless waiting or counter confusion."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -2284,9 +2314,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # 3) Overlapping area/city ("Noida Sector 18" vs "Noida") counts once, not as both city+area
         noida_overlap = _mock_groq_response(
-            '["Polite staff and neat Haircut finish near Noida Sector 18 today.", '
-            '"Yahan Haircut karwana smooth raha aur staff ne poora dhyan diya.", '
-            '"Quiet grooming chairs and quick Haircut session without delay."]'
+            '["Polite staff and neat Haircut finish near Noida Sector 18 today made the whole visit relaxed, tidy, and easy from greeting onward.", '
+            '"Yahan Haircut karwana kaafi smooth raha aur poore staff team ne poora dhyan diya, jis se poori appointment sach mein comfortable rahi.", '
+            '"Quiet grooming chairs and quick Haircut session without needless delay delivered solid everyday value supported by thoughtful styling guidance at every step."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -2323,9 +2353,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                     usage=None,
                 )
             return _mock_groq_response(
-                '["Polite staff and crisp Haircut grooming without any delay.", '
-                '"Yahan Haircut kaafi smooth raha aur staff bhi helpful hai.", '
-                '"Clean stations and steady Haircut finish at this salon."]'
+                '["Polite staff and crisp Haircut grooming without any delay kept the entire salon appointment calm, well paced, tidy, and genuinely straightforward today.", '
+                '"Yahan Haircut kaafi smooth raha aur poori team ka behaviour bhi kaafi helpful hai, aur har detail bina rush kiye complete raha.", '
+                '"Clean stations and steady Haircut finish at this welcoming salon left a genuine positive impression with courteous front-desk handling throughout our visit."]'
             )
 
         with patch.dict(
@@ -2357,11 +2387,13 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             seen_partial_tokens.append(kwargs.get("max_tokens"))
             if len(seen_partial_tokens) == 1:
                 return _mock_groq_response(
-                    '["Clean Haircut service and polite staff at this salon.", '
-                    '"Yahan Haircut kaafi accha tha aur staff bhi helpful hai.", '
-                    '"This 4-star Haircut visit left us very satisfied today."]'  # rejected by mentions_rating
+                    '["Clean Haircut service and polite staff at this salon kept the appointment organized, comfortable, calm, and steady from check-in to final trim.", '
+                    '"Yahan Haircut kaafi accha tha aur poore staff team ka behaviour bhi bahut helpful aur cooperative hai poore grooming session ke dauraan.", '
+                    '"This 4-star Haircut visit left us very satisfied today thanks to attentive stylists, calm pacing, helpful guidance, clear communication, and tidy grooming chairs."]'  # rejected by mentions_rating
                 )
-            return _mock_groq_response('["Tidy styling station and courteous Haircut service today."]')
+            return _mock_groq_response(
+                '["Tidy styling station and courteous Haircut service today delivered steady salon quality while attentive stylists followed every grooming preference carefully and patiently."]'
+            )
 
         with patch.dict(os.environ, {"DEEPINFRA_API_KEY": "", "REVIEW_MODEL_FALLBACK": "openai/gpt-oss-20b"}, clear=False), \
              patch.object(groq_service.client.chat.completions, "create", side_effect=groq_partial_oss), \
@@ -2382,11 +2414,13 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             seen_llama_tokens.append(kwargs.get("max_tokens"))
             if len(seen_llama_tokens) == 1:
                 return _mock_groq_response(
-                    '["Clean Haircut service and polite staff at this salon.", '
-                    '"Yahan Haircut kaafi accha tha aur staff bhi helpful hai.", '
-                    '"Rated 5/5 Haircut appointment at this clean studio."]'
+                    '["Clean Haircut service and polite staff at this salon kept the appointment organized, comfortable, calm, and steady from check-in to final trim.", '
+                    '"Yahan Haircut kaafi accha tha aur poore staff team ka behaviour bhi bahut helpful aur cooperative hai poore grooming session ke dauraan.", '
+                    '"Rated 5/5 Haircut appointment at this clean studio with punctual reception support, calm pacing, polite guidance, tidy stations, and attentive chairside grooming care."]'
                 )
-            return _mock_groq_response('["Prompt Haircut appointment with calm staff support."]')
+            return _mock_groq_response(
+                '["Prompt Haircut appointment with calm staff support ensured smooth handling from arrival onward while attentive, courteous stylists kept the final finish clean and neat."]'
+            )
 
         with patch.dict(os.environ, {"DEEPINFRA_API_KEY": "", "REVIEW_MODEL_FALLBACK": "llama-3.3-70b-versatile"}, clear=False), \
              patch.object(groq_service.client.chat.completions, "create", side_effect=groq_llama), \
@@ -2404,13 +2438,13 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         # 1) wrong_language_slot: English slot with Hindi ("hai") rejected; English with "the"/"me" allowed;
         #    Hinglish slot with <3 conservative tokens rejected.
         bad_langs = _mock_groq_response(
-            '["Good Haircut experience hai with polite staff for the me team.", '
-            '"Haircut thoda quick tha with nice team.", '
-            '"Clean studio and gentle Haircut for the busy me schedule."]'
+            '["Good Haircut experience hai with polite staff for the me team who kept everything very calm, organized, and well paced throughout arrival.", '
+            '"Haircut thoda quick tha with nice team, friendly greeting, clean tools, tidy chairs, polite staff, smooth checkout, calm pacing, and steady scheduling overall.", '
+            '"Clean studio and gentle Haircut for the busy me schedule made routine grooming completely effortless while stylists maintained attentive chairside care throughout."]'
         )
         fixed_langs = _mock_groq_response(
-            '["Good Haircut care with polite stylists for the whole visit.", '
-            '"Yahan Haircut kaafi smooth tha aur staff bhi badhiya hai."]'
+            '["Good Haircut care with polite stylists for the whole visit ensured crisp grooming results, smooth arrival handling, calm focus, and steady pacing today.", '
+            '"Yahan Haircut kaafi smooth tha aur poore staff team ka supportive guidance bhi sach mein kaafi badhiya, calm, patient, aur polite hai."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -2428,13 +2462,13 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dbg_lang["attempts_used"], 2)
         self.assertIn("slot1:wrong_language_slot", dbg_lang["event_reason"])
         self.assertIn("slot2:wrong_language_slot", dbg_lang["event_reason"])
-        self.assertIn("Clean studio and gentle Haircut for the busy me schedule.", dbg_lang["reviews"][2])
+        self.assertIn("Clean studio and gentle Haircut for the busy me schedule", dbg_lang["reviews"][2])
 
         # 2) Typography normalization (em-dash -> ", ", en/non-breaking hyphen -> "-", curly quotes -> straight, emoji stripped)
         typo_resp = _mock_groq_response(
-            '["It\u2019s a \u201cgreat\u201d Haircut\u2011style \u2014 very\u2013calm and neat 😊.", '
-            '"Yahan ka Haircut\u2010session aur staff\u2019s guidance kaafi badhiya hai 🎉.", '
-            '"Polite team\u2014clear Haircut guidance   without   waiting 👍."]'
+            '["It\u2019s a \u201cgreat\u201d Haircut\u2011style \u2014 very\u2013calm and neat 😊 with polite salon stylists guiding every practical step cleanly and smoothly from greeting until billing today.", '
+            '"Yahan ka Haircut\u2010session aur staff\u2019s guidance sach mein kaafi badhiya hai 🎉 aur poori team ne har detail ko bahut ache se samjhaaya.", '
+            '"Polite team\u2014clear Haircut guidance   without   waiting 👍 kept the whole salon appointment thoroughly relaxed, calm, tidy, comfortable, and well coordinated right through checkout."]'
         )
         with patch.object(groq_service.client.chat.completions, "create", return_value=typo_resp), \
              patch.object(groq_service, "_log_ai_event"):
@@ -2445,21 +2479,25 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 overall_rating=5,
                 selected_items=["Haircut"],
             )
-        self.assertEqual(res_typo[0], 'It\'s a "great" Haircut-style, very-calm and neat.')
-        self.assertEqual(res_typo[1], "Yahan ka Haircut-session aur staff's guidance kaafi badhiya hai.")
-        self.assertEqual(res_typo[2], "Polite team, clear Haircut guidance without waiting.")
+        self.assertEqual(
+            res_typo[0],
+            'It\'s a "great" Haircut-style, very-calm and neat with polite salon stylists guiding every practical step cleanly and smoothly from greeting until billing today.',
+        )
+        self.assertEqual(
+            res_typo[1],
+            "Yahan ka Haircut-session aur staff's guidance sach mein kaafi badhiya hai aur poori team ne har detail ko bahut ache se samjhaaya.",
+        )
+        self.assertEqual(
+            res_typo[2],
+            "Polite team, clear Haircut guidance without waiting kept the whole salon appointment thoroughly relaxed, calm, tidy, comfortable, and well coordinated right through checkout.",
+        )
 
         # 3) mentions_rating, too_many_items (>2), invented_specific (10-minute / 2 hours / Monday / birthday unless supplied)
-        bad_checks = _mock_groq_response(
-            '["Loved the 4-star Paneer Tikka on Monday after a 10-minute wait.", '
-            '"Yahan Paneer Tikka, Dal Makhani aur Garlic Naan sab kaafi badhiya hai.", '
-            '"Celebrated birthday dinner here and Garlic Naan tasted 5 out of 5."]'
-        )
         # Try targeted single rejections to confirm exact reason codes in event_reason
         r_rating = _mock_groq_response(
-            '["Clean Haircut setup deserving a solid 4-star note.", '
-            '"Yahan Haircut kaafi smooth tha aur staff bhi badhiya hai.", '
-            '"Prompt Haircut care and calm styling room."]'
+            '["Clean Haircut setup deserving a solid 4-star note alongside patient stylists, calm pacing, polite manners, and attentive chairside service from greeting onward.", '
+            '"Yahan Haircut kaafi smooth tha aur poore staff team ka behaviour bhi bahut badhiya, calm, patient, aur respectful hai poore visit mein.", '
+            '"Prompt Haircut care and calm styling room ensured steady pacing, polite front-desk reception support, neat tools, and crisp finishing without unnecessary counter delays."]'
         )
         with patch.object(groq_service.client.chat.completions, "create", return_value=r_rating), \
              patch.object(groq_service, "_log_ai_event") as m_rat:
@@ -2467,22 +2505,22 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertIn("slot1:mentions_rating", m_rat.call_args.args[3])
 
         r_items = _mock_groq_response(
-            '["Ordered Paneer Tikka, Dal Makhani, and Garlic Naan for dinner.", '
-            '"Yahan Paneer Tikka aur Dal Makhani kaafi badhiya tha aur service tez hai.", '
-            '"Fresh Garlic Naan arrived warm with polite table service."]'
+            '["Ordered Paneer Tikka, Dal Makhani, and Garlic Naan for dinner along with prompt table service, neat dining setup, and warm hospitality throughout.", '
+            '"Yahan Paneer Tikka aur Dal Makhani kaafi badhiya tha aur poore dining team ki table service bhi kaafi tez, helpful, aur polite hai.", '
+            '"Fresh Garlic Naan arrived warm with polite table service, keeping our dining pacing steady, pleasant, and relaxed across the entire evening meal."]'
         )
         with patch.object(groq_service.client.chat.completions, "create", return_value=r_items), \
              patch.object(groq_service, "_log_ai_event") as m_itm:
-            dbg_itm = await groq_service.generate_reviews(
+            await groq_service.generate_reviews(
                 "Kesar Kitchen", "restaurant", 5, ["Paneer Tikka", "Dal Makhani", "Garlic Naan"],
                 business_type="food", return_debug=True,
             )
         self.assertIn("slot1:too_many_items", m_itm.call_args.args[3])
 
         r_inv = _mock_groq_response(
-            '["Waited in a 10-minute line before Paneer Tikka was served on Monday.", '
-            '"Yahan Paneer Tikka kaafi badhiya aur tasty tha aur staff polite hai.", '
-            '"Dal Makhani tasted good for an anniversary meal."]'
+            '["Waited in a 10-minute line before Paneer Tikka was served on Monday despite polite front-desk reception, warm greetings, and calm seating inside.", '
+            '"Yahan Paneer Tikka kaafi badhiya aur tasty tha aur poore staff ka supportive behaviour poore dining ko kaafi comfortable aur smooth banata hai.", '
+            '"Dal Makhani tasted good for an anniversary meal while friendly servers kept warm plates arriving cleanly without any confusion at our table."]'
         )
         with patch.object(groq_service.client.chat.completions, "create", return_value=r_inv), \
              patch.object(groq_service, "_log_ai_event") as m_inv:
@@ -2500,9 +2538,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
             nonlocal budget_calls
             budget_calls += 1
             return _mock_groq_response(
-                '["Polite staff and crisp Haircut finish at Velvet Trim Salon.", '
-                '"Yahan Haircut kaafi badhiya aur smooth tha aur staff helpful hai.", '
-                '"Great 5 star Haircut visit here."]'  # Slot 3 rejected by mentions_rating
+                '["Polite staff and crisp Haircut finish at Velvet Trim Salon made our entire visit unhurried, clean, and genuinely comfortable right through checkout.", '
+                '"Yahan Haircut kaafi badhiya aur smooth tha aur poore staff team ka behaviour bhi sach mein bahut helpful, calm, aur cooperative hai.", '
+                '"Great 5 star Haircut visit here with clean styling chairs, attentive team guidance, polite greetings, and calm scheduling across the appointment."]'  # Slot 3 rejected by mentions_rating
             )
 
         with patch.object(groq_service.client.chat.completions, "create", side_effect=slow_first_attempt), \
@@ -2525,9 +2563,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
     async def test_supplied_hindi_names_scrubbed_for_english_slot_and_seeds_clean(self):
         # 1) "Sharma Ji Ka Dhaba" / "Chai Ki Tapri" contain "Ka"/"Ki", which MUST be scrubbed before counting Hindi tokens.
         dhaba_ok = _mock_groq_response(
-            '["Visited Sharma Ji Ka Dhaba and ordered Chai Ki Tapri with polite table staff today.", '
-            '"Yahan Sharma Ji Ka Dhaba par Dal Tadka kaafi badhiya tha aur staff bhi helpful hai.", '
-            '"Prompt service and fresh Chai Ki Tapri kept the whole table satisfied."]'
+            '["Visited Sharma Ji Ka Dhaba and ordered Chai Ki Tapri with polite table staff today who served warm plates promptly without rushing us.", '
+            '"Yahan Sharma Ji Ka Dhaba par Dal Tadka kaafi badhiya tha aur poore staff ka behaviour bhi sach mein bahut helpful aur polite hai.", '
+            '"Prompt service and fresh Chai Ki Tapri kept the whole table satisfied while attentive servers maintained clean counters and steady pacing throughout."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -2550,9 +2588,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
 
         # Un-supplied Hindi token in English slot still rejects
         dhaba_bad = _mock_groq_response(
-            '["Sharma Ji Ka Dhaba served Chai Ki Tapri aur service was quick.", '
-            '"Yahan Sharma Ji Ka Dhaba mein Dal Tadka kaafi badhiya aur tasty tha aur log polite hain.", '
-            '"Helpful staff and fresh Chai Ki Tapri overall."]'
+            '["Sharma Ji Ka Dhaba served Chai Ki Tapri aur service was quick with courteous servers, tidy tables, and calm dining pacing throughout arrival.", '
+            '"Yahan Sharma Ji Ka Dhaba mein Dal Tadka kaafi badhiya aur tasty tha aur sab log yahan par bahut polite aur attentive hain.", '
+            '"Helpful staff and fresh Chai Ki Tapri overall made stopping by comfortable while friendly servers ensured hot plates arrived cleanly without delays."]'
         )
         with patch.object(groq_service.client.chat.completions, "create", return_value=dhaba_bad), \
              patch.object(groq_service, "_log_ai_event") as m_dhaba_bad:
@@ -2605,9 +2643,9 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         def groq_ok(**kwargs):
             groq_calls.append(kwargs)
             return _mock_groq_response(
-                '["Polite staff and crisp Haircut grooming at Velvet Trim Salon.", '
-                '"Yahan Haircut kaafi smooth raha aur staff bhi badhiya hai.", '
-                '"Clean styling setup and steady Haircut service without waiting."]'
+                '["Polite staff and crisp Haircut grooming at Velvet Trim Salon kept our entire visit relaxed, orderly, and transparent from greeting until final checkout.", '
+                '"Yahan Haircut kaafi smooth raha aur poore staff team ka behaviour bhi sach mein kaafi badhiya aur respectful hai poore visit mein.", '
+                '"Clean styling setup and steady Haircut service without waiting delivered reliable everyday client comfort alongside helpful, calm grooming care at every step."]'
             )
 
         now_clock = 1000.0
@@ -2724,6 +2762,75 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(openers_slot1), 3)
         self.assertEqual(len(openers_slot2), 3)
         self.assertEqual(len(openers_slot3), 3)
+
+    async def test_word_bounds_too_short_too_long_and_repeated_closer(self):
+        # 1) <22 words -> too_short; >38 words (39-word multi-sentence that would pass <=40 truncation) -> too_long BEFORE truncation
+        too_short_15w = "Clean Haircut setup and polite stylists made this short visit comfortable and steady today."
+        too_long_39w = (
+            "Quick Haircut and calm styling from attentive staff at Velvet Trim Salon. "
+            "Every single corner felt clean and organized from arrival onward. "
+            "Courteous front desk guidance kept our entire appointment moving smoothly without confusion or unnecessary counter delays today."
+        )  # 39 words total (> 38), first 2 sentences = 22 words (< 40)
+        good_s1 = (
+            "Polite stylists at Velvet Trim Salon handled my Haircut calmly, keeping the chair tidy, tools sanitized, and explaining every styling preference clearly throughout."
+        )
+        good_s2 = (
+            "Yahan Haircut karwana kaafi smooth raha aur poore staff team ka supportive behaviour bhi sach mein kaafi helpful, attentive, aur cooperative hai."
+        )
+        good_s3 = (
+            "Clean studio stations and steady Haircut pacing gave our salon appointment comfortable rhythm with punctual front-desk reception coordination from check-in until final billing."
+        )
+
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[
+                _mock_groq_response(f'["{too_short_15w}", "{good_s2}", "{too_long_39w}"]'),
+                _mock_groq_response(f'["{good_s1}", "{good_s3}"]'),
+            ],
+        ), patch.object(groq_service, "_log_ai_event") as mock_len_log:
+            dbg_bounds = await groq_service.generate_reviews(
+                business_name="Velvet Trim Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut"],
+                return_debug=True,
+            )
+
+        self.assertEqual(dbg_bounds["attempts_used"], 2)
+        self.assertEqual(dbg_bounds["fallback_used_count"], 0)
+        self.assertIn("slot1:too_short", mock_len_log.call_args.args[3])
+        self.assertIn("slot3:too_long", mock_len_log.call_args.args[3])
+        self.assertTrue(all(22 <= len(r.split()) <= 38 for r in dbg_bounds["reviews"]))
+
+        # 2) Negative stock closer cannot repeat across reviews in a batch (repeated_closer)
+        dup_closer_batch = _mock_groq_response(
+            '["Slow service during our Haircut visit made waiting feel needlessly endless while front counters stayed disorganized; probably won\'t be coming back after today.", '
+            '"Beard Styling mein staff kaafi dheema tha aur coordination bhi poor raha; yahan par experience se kaafi disappoint hue, probably won\'t be coming back.", '
+            '"Poor communication around Beard Styling left simple expectations unclear at reception while staff seemed hurried throughout; expected much better honestly from this salon."]'
+        )
+        distinct_closer_retry = _mock_groq_response(
+            '["Beard Styling mein staff kaafi dheema tha aur coordination bhi weak raha; service ki speed aur attention pe serious dhyan dene ki zaroorat hai."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[dup_closer_batch, distinct_closer_retry],
+        ) as mock_closer, patch.object(groq_service, "_log_ai_event") as mock_closer_log:
+            dbg_closer = await groq_service.generate_reviews(
+                business_name="Velvet Trim Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=2,
+                selected_items=["Haircut", "Beard Styling"],
+                return_debug=True,
+            )
+
+        self.assertEqual(mock_closer.call_count, 2)
+        self.assertEqual(dbg_closer["fallback_used_count"], 0)
+        self.assertIn("slot2:repeated_closer", mock_closer_log.call_args.args[3])
+        self.assertIn("expected much better honestly", dbg_closer["reviews"][2].lower())
 
 
 if __name__ == "__main__":

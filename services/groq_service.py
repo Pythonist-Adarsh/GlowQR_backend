@@ -674,6 +674,40 @@ def _truncate_to_last_sentence(text: str, max_words: int = 40) -> tuple[str, boo
     return src, False
 
 
+_STOCK_CLOSER_PATTERNS = (
+    ("return_doubt", _re_mod.compile(
+        r"\b(?:probably|likely|honestly)?\s*(?:won'?t|will\s+not|doubt(?:ful)?(?:\s+about)?|unlikely\s+to)\s+"
+        r"(?:be\s+)?(?:coming\s+back|come\s+back|return(?:ing)?|give\s+.+?\s+another\s+chance|visit(?:ing)?\s+again)\b",
+        _re_mod.IGNORECASE,
+    )),
+    ("expected_better", _re_mod.compile(
+        r"\bexpected\s+(?:much\s+|far\s+)?better(?:\s+honestly)?\b",
+        _re_mod.IGNORECASE,
+    )),
+    ("wont_recommend", _re_mod.compile(
+        r"\b(?:won'?t|will\s+not|would\s+not|not\s+going\s+to)\s+recommend\b",
+        _re_mod.IGNORECASE,
+    )),
+    ("needs_improvement", _re_mod.compile(
+        r"\bneeds\s+(?:a\s+lot\s+of\s+|serious\s+|major\s+)?improvement\b",
+        _re_mod.IGNORECASE,
+    )),
+    ("hope_fix", _re_mod.compile(
+        r"\bhope\s+they\s+fix\b",
+        _re_mod.IGNORECASE,
+    )),
+)
+
+
+def _extract_closer_markers(text: str) -> tuple[set[str], str]:
+    """Return (stock_closer_keys, trailing_4word_suffix) for per-batch deduplication."""
+    src = text or ""
+    keys = {name for name, pat in _STOCK_CLOSER_PATTERNS if pat.search(src)}
+    words = _re_mod.findall(r"[a-z0-9']+", src.lower())
+    suffix = " ".join(words[-4:]) if len(words) >= 4 else ""
+    return keys, suffix
+
+
 def _has_abrupt_ending(text: str) -> bool:
     """Reject reviews missing terminal punctuation (before optional trailing emoji) or ending abruptly."""
     stripped = (text or "").strip()
@@ -1196,7 +1230,7 @@ async def generate_reviews(
     if overall_rating <= 2:
         _r1_opener = random.choice(_negative_experiences)
         _r2_context = random.choice(_disappointed_closings)
-        _r3_issue = random.choice(_negative_experiences + _disappointed_closings)
+        _r3_issue = random.choice([x for x in _negative_experiences if x != _r1_opener] or _negative_experiences)
     elif overall_rating == 3:
         _r3_issue = random.choice(_minor_issues + _negative_experiences)
         # _r1_opener and _r2_context already randomly picked above — keep them
@@ -1291,6 +1325,7 @@ RULES:
 - {location_rule_text}
 - 1 soft category keyword per review (no stuffing, no repeated exact phrase, no "best X in Y"); human tone always wins.
 - Business name max 2; no duplicate starting words or structures.
+- Vary endings across all 3 reviews; do not repeat any closing line or stock negative closer (such as "probably won't be coming back", "expected much better honestly", "won't recommend", or "doubtful about returning") in more than one review.
 - Output ONLY a valid JSON array of {variant_count} strings, no markdown:
 {json_example}{prev_section}"""
 
@@ -1576,6 +1611,11 @@ RULES:
                     return None, None, "gendered_hinglish_exhausted"
                 if _FEMALE_ONLY_HINGLISH_RE.search(fixed_text):
                     return None, None, "female_only_hinglish"
+                word_count = len(fixed_text.split())
+                if word_count < 22:
+                    return None, None, "too_short"
+                if word_count > 38:
+                    return None, None, "too_long"
                 fixed_text, within_word_limit = _truncate_to_last_sentence(fixed_text, max_words=40)
                 if not within_word_limit:
                     return None, None, "exceeds_word_limit"
@@ -1609,6 +1649,14 @@ RULES:
                     _RELATIVE_STORY_RE.search(v) for v in accepted_slots if v is not None
                 ):
                     return None, None, "relative_story_limit"
+                cand_closer_keys, cand_suffix = _extract_closer_markers(fixed_text)
+                if cand_closer_keys or cand_suffix:
+                    for existing_rev in accepted_slots:
+                        if existing_rev is None:
+                            continue
+                        ex_keys, ex_suffix = _extract_closer_markers(existing_rev)
+                        if (cand_closer_keys & ex_keys) or (cand_suffix and cand_suffix == ex_suffix):
+                            return None, None, "repeated_closer"
                 cand_norm = _norm_review(fixed_text)
                 if cand_norm in seen_norms:
                     return None, None, "duplicate_variant"
