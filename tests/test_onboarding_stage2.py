@@ -144,7 +144,8 @@ class TestStage2OnboardingAndGroq(unittest.IsolatedAsyncioTestCase):
             )
 
         with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_food_create), \
-             patch.object(groq_service, "_log_ai_event"):
+             patch.object(groq_service, "_log_ai_event"), \
+             patch.object(groq_service, "_next_fallback_offset", return_value=0):
             reviews = await groq_service.generate_reviews(
                 business_name="Paws & Claws",
                 category="other",
