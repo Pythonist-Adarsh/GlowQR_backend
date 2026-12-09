@@ -472,7 +472,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         # Soft hits ("lightweight design", "handcrafted") pass on 1 call and never reject
         soft_only = (
             '["Loved the lightweight design of this Hand Bag at the store, backed by attentive counter staff and tidy shelf presentation across every section.", '
-            '"Har handcrafted piece yahan par kaafi elegant aur badhiya hai daily styling ke liye, aur team ne bhi aaram se options dikhaye.", '
+            '"Har handcrafted piece yahan par kaafi pretty aur badhiya hai daily styling ke liye, aur team ne bhi aaram se options dikhaye.", '
             '"Warm staff helped us browse the Hand Bag collection calmly while giving practical styling advice without any unnecessary sales push at the desk."]'
         )
         with patch.object(
@@ -670,7 +670,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         clean_tax = (
             '["GST Filing met every benchmark for clarity and politeness, keeping our paperwork well structured while explaining compliance steps accurately at the desk.", '
             '"Smooth GST Filing process yahan par kaafi systematic raha aur staff kaafi cooperative tha, jisne har query ko aaram se clear kiya.", '
-            '"Timely GST Filing assistance with clear documentation steps made the entire client consultation straightforward, transparent, reliable, and effortless for routine annual compliance."]'
+            '"Timely GST Filing assistance with clear documentation steps made the entire client consultation straightforward, transparent, reliable, and simple for routine annual compliance."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -1326,7 +1326,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 return _mock_groq_response(
                     '["Booked an evening table for Butter Chicken here and appreciated the calm atmosphere alongside attentive, unhurried table hospitality from our friendly dining staff.", '
                     '"Butter Chicken ka taste yahan par kaafi fresh tha aur poore table ke liye service bhi bahut smooth, warm, aur polite rahi.", '
-                    '"Clean dining setup and warm staff made choosing dishes effortless while every hot plate arrived promptly at the right temperature for us."]'
+                    '"Clean dining setup and warm staff made choosing dishes simple while every hot plate arrived promptly at the right temperature for us."]'
                 )
 
             with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_create), \
@@ -2225,7 +2225,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         resp_not_allowed = _mock_groq_response(
             '["Good Haircut and polite staff at Lucknow Spice Kitchen today kept our entire grooming visit calm, punctual, and comfortable from greeting onward.", '
             '"Yahan Haircut achha tha par Lucknow mein traffic kaafi zyada laga, lekin studio ke andar sab staff kaafi cooperative aur friendly the.", '
-            '"Clean chairs and steady Grooming in Gomti Nagar without delay made front counter booking effortless and kept expectations transparent until billing today."]'
+            '"Clean chairs and steady Grooming in Gomti Nagar without delay made front counter booking simple and kept expectations transparent until billing today."]'
         )
         retry_not_allowed = _mock_groq_response(
             '["Haircut service yahan par kaafi smooth raha aur poore staff ne har minor requirement pe dhyan diya, jis se poori visit comfortable raha.", '
@@ -2257,7 +2257,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         goa_bad = _mock_groq_response(
             '["Focused salon care helped all my Haircut goals turn out really neat while friendly stylists maintained steady pacing throughout our grooming visit.", '
             '"Yahan Haircut achha raha aur goa mein bhi poore staff team kaafi polite tha, aur poore studio ki safai bhi bilkul sahi lagi.", '
-            '"Tidy stations and calm Haircut service without any waiting made checking in completely seamless and kept our appointment pleasant right until checkout."]'
+            '"Tidy stations and calm Haircut service without any waiting made checking in completely smooth and kept our appointment pleasant right until checkout."]'
         )
         with patch.object(
             groq_service.client.chat.completions,
@@ -2440,7 +2440,7 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
         bad_langs = _mock_groq_response(
             '["Good Haircut experience hai with polite staff for the me team who kept everything very calm, organized, and well paced throughout arrival.", '
             '"Haircut thoda quick tha with nice team, friendly greeting, clean tools, tidy chairs, polite staff, smooth checkout, calm pacing, and steady scheduling overall.", '
-            '"Clean studio and gentle Haircut for the busy me schedule made routine grooming completely effortless while stylists maintained attentive chairside care throughout."]'
+            '"Clean studio and gentle Haircut for the busy me schedule made routine grooming completely simple while stylists maintained attentive chairside care throughout."]'
         )
         fixed_langs = _mock_groq_response(
             '["Good Haircut care with polite stylists for the whole visit ensured crisp grooming results, smooth arrival handling, calm focus, and steady pacing today.", '
@@ -2974,6 +2974,396 @@ class TestReviewQualityBackend(unittest.IsolatedAsyncioTestCase):
                 selected_items=["Haircut"],
             )
         self.assertIn("slot1:addresses_reader", mock_you_log.call_args.args[3])
+
+    async def test_variety_friction_cap_descriptive_location_flowery_angles_and_hinglish(self):
+        from sqlalchemy import create_engine, text
+        from sqlalchemy.orm import sessionmaker
+        from sqlalchemy.pool import StaticPool
+        import models
+        import schemas
+        from routers.scan import generate_review_endpoint
+
+        # 0) Prompt checks for plain language, Hinglish quality, and non-descriptive location rules
+        sys_low = groq_service.SYSTEM_PROMPT.lower()
+        for snippet in (
+            "staff ne achhe se samjhaya",
+            "queue thodi lambi thi",
+            "material achha laga",
+            "abhi satisfaction hai",
+            "staff ki attentiveness ne",
+            "located in",
+            "impeccable",
+        ):
+            self.assertIn(snippet, sys_low)
+
+        # 1) too_many_friction on rating 4 (second review mentioning wait/slow/busy/queue/crowded rejected)
+        double_friction = _mock_groq_response(
+            '["I ordered Paneer Tikka at Spice Garden and the food tasted fresh although the front counter felt slightly busy when we arrived.", '
+            '"Yahan Spice Garden mein Dal Makhani achhi lagi lekin queue thodi lambi thi aur wait bhi kaafi der tak karna pada hamko.", '
+            '"I had Garlic Naan with dinner and the servers kept everything polite, warm, clean, and timely right at our cozy wooden dining table."]'
+        )
+        clean_slot2_no_friction = _mock_groq_response(
+            '["Yahan Spice Garden mein Dal Makhani ka taste achha laga aur poore staff ne hamare dinner order ko jaldi aur cleanly serve kiya."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[double_friction, clean_slot2_no_friction],
+        ), patch.object(groq_service, "_log_ai_event") as mock_fr_log:
+            dbg_fr = await groq_service.generate_reviews(
+                business_name="Spice Garden",
+                category="restaurant",
+                business_type="food",
+                overall_rating=4,
+                selected_items=["Paneer Tikka", "Dal Makhani", "Garlic Naan"],
+                return_debug=True,
+            )
+        self.assertEqual(dbg_fr["attempts_used"], 2)
+        self.assertEqual(dbg_fr["fallback_used_count"], 0)
+        self.assertIn("slot2:too_many_friction", mock_fr_log.call_args.args[3])
+
+        # Rating 2 is NOT restricted by too_many_friction (complaints can mention wait/slow across multiple reviews)
+        rating2_multi_slow = _mock_groq_response(
+            '["I waited a long time for Paneer Tikka because dinner service stayed very slow and servers seemed disorganized at the busy counter.", '
+            '"Yahan Spice Garden mein Dal Makhani bahut late aaya kyunki lambi queue aur slow service ne poora dinner mood kharab kar diya.", '
+            '"I ordered Garlic Naan and left quite unhappy after slow kitchen pacing delayed our warm dinner plates until everything turned completely cold."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            return_value=rating2_multi_slow,
+        ) as mock_r2, patch.object(groq_service, "_log_ai_event"):
+            dbg_r2 = await groq_service.generate_reviews(
+                business_name="Spice Garden",
+                category="restaurant",
+                business_type="food",
+                overall_rating=2,
+                selected_items=["Paneer Tikka", "Dal Makhani", "Garlic Naan"],
+                return_debug=True,
+            )
+        mock_r2.assert_called_once()
+        self.assertEqual(dbg_r2["fallback_used_count"], 0)
+
+        # 2) descriptive_location and flowery_words rejections vs customer-visit location acceptance
+        bad_loc_flowery = _mock_groq_response(
+            '["Located in Kothrud, Velvet Trim Salon gave me a neat Haircut with calm styling support from polite salon staff at arrival.", '
+            '"Velvet Trim Salon mein Haircut karwaya aur yahan ka behaviour sach mein achha laga, aur kaam theek se ho gaya bina kisi rush ke.", '
+            '"Situated in Kothrud, the Hair Spa service showed impeccable styling precision, calm room care, and effortless service from polite staff members."]'
+        )
+        bad_third_person_and_more_flowery = _mock_groq_response(
+            '["Velvet Trim Salon is located in Kothrud and showcases chic Beard Styling alongside remarkable care during our entire afternoon grooming appointment today.", '
+            '"The Hair Spa felt flawless and truly seamless, and it complements my weekly hair care routine at this neighborhood salon studio today."]'
+        )
+        clean_loc_plain = _mock_groq_response(
+            '["I went to Velvet Trim Salon in Kothrud for a neat Haircut and liked how clearly the stylist followed every single instruction.", '
+            '"I tried the Hair Spa here and appreciated the calm scalp massage, neat towel service, tidy chair, and steady care from staff."]'
+        )
+        with patch.object(
+            groq_service.client.chat.completions,
+            "create",
+            side_effect=[bad_loc_flowery, bad_third_person_and_more_flowery, clean_loc_plain],
+        ), patch.object(groq_service, "_log_ai_event") as mock_dl_log:
+            dbg_dl = await groq_service.generate_reviews(
+                business_name="Velvet Trim Salon",
+                category="salon",
+                business_type="service",
+                overall_rating=5,
+                selected_items=["Haircut", "Beard Styling", "Hair Spa"],
+                city="Pune",
+                area_locality="Kothrud",
+                allow_location_mention=True,
+                return_debug=True,
+            )
+        dl_reason = mock_dl_log.call_args.args[3]
+        self.assertIn("slot1:descriptive_location", dl_reason)
+        self.assertIn("slot3:descriptive_location", dl_reason)
+        self.assertIn("slot3:flowery_words", dl_reason)
+        self.assertEqual(dbg_dl["fallback_used_count"], 0)
+
+        # 3) Distinct 3 angle seeds per category pool + refresh exclusion & friction theme/slot rotation persisted in ScanEvent.step_logs
+        for cat, btype in (
+            ("retail", "service"),
+            ("restaurant", "food"),
+            ("salon", "service"),
+            ("clinic", "service"),
+            ("coaching institute", "service"),
+        ):
+            seen_prompts = []
+
+            def grab_angle(**kwargs):
+                seen_prompts.append(kwargs["messages"][1]["content"])
+                return _mock_groq_response(
+                    '["I stopped by this business for Service One and noticed helpful staff, clear handling, calm attention, and tidy service right from greeting.", '
+                    '"Yahan Service One ka kaam sach mein achha laga, aur staff ne achhe se samjhaya jis se poora kaam sahi aur smooth raha.", '
+                    '"I picked Service One on my visit and left happy with the steady pace, fair price, clear guidance, and polite team."]'
+                )
+
+            with patch.object(groq_service.client.chat.completions, "create", side_effect=grab_angle), \
+                 patch.object(groq_service, "_log_ai_event"):
+                dbg_ang = await groq_service.generate_reviews(
+                    business_name="Sample Biz",
+                    category=cat,
+                    business_type=btype,
+                    overall_rating=4,
+                    selected_items=["Service One"],
+                    return_debug=True,
+                )
+            self.assertEqual(len(dbg_ang["used_aspects"]), 3)
+            self.assertEqual(len(set(dbg_ang["used_aspects"])), 3)
+            p_txt = seen_prompts[0]
+            self.assertIn(f"Review 1 focus: {dbg_ang['used_aspects'][0]}", p_txt)
+            self.assertIn(f"Review 2 focus: {dbg_ang['used_aspects'][1]}", p_txt)
+            self.assertIn(f"Review 3 focus: {dbg_ang['used_aspects'][2]}", p_txt)
+
+        # DB session test for ScanEvent.step_logs aspect + friction rotation on refresh (no schema change)
+        engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        models.Base.metadata.create_all(
+            bind=engine,
+            tables=[
+                models.User.__table__,
+                models.Business.__table__,
+                models.MenuItem.__table__,
+                models.QRCode.__table__,
+                models.GeneratedReviewHistory.__table__,
+            ],
+        )
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE TABLE IF NOT EXISTS scan_events ("
+                "id INTEGER PRIMARY KEY, qr_code_id INTEGER, business_id INTEGER, session_id TEXT, "
+                "stage TEXT, qr_slug TEXT, step_logs JSON, redirected_to_google BOOLEAN, "
+                "time_spent_seconds INTEGER, overall_rating INTEGER, food_rating INTEGER, "
+                "service_rating INTEGER, atmosphere_rating INTEGER, selected_items TEXT, "
+                "meal_type TEXT, price_range TEXT, seating_type TEXT, wait_time TEXT, "
+                "review_variant INTEGER, review_text TEXT, language TEXT, was_negative BOOLEAN, "
+                "device_type TEXT, user_agent TEXT, review_language TEXT, ip_hash TEXT, "
+                "hour_of_day INTEGER, day_of_week INTEGER, scanned_at DATETIME, updated_at DATETIME)"
+            ))
+        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        db = SessionLocal()
+        try:
+            owner = models.User(email="retail@glow.com", full_name="Retail", is_active=True, plan="premium")
+            db.add(owner)
+            db.commit()
+            db.refresh(owner)
+            biz = models.Business(
+                owner_id=owner.id, name="Craft Retail Store", slug="craft-retail",
+                category="retail", business_type="service", city="Pune", area_locality="FC Road",
+            )
+            db.add(biz)
+            db.commit()
+            db.refresh(biz)
+            qr = models.QRCode(business_id=biz.id, label="Main", slug="craft-retail", is_active=True)
+            db.add(qr)
+            scan_row = models.ScanEvent(qr_code_id=qr.id, business_id=biz.id, session_id="retail-sess-1", step_logs={})
+            db.add(scan_row)
+            db.commit()
+
+            batch_calls = 0
+
+            def fake_retail_batches(**kwargs):
+                nonlocal batch_calls
+                batch_calls += 1
+                if batch_calls == 1:
+                    return _mock_groq_response(
+                        '["I picked a Cotton Tote at Craft Retail Store and liked the stitching quality, strong handle, and calm help from counter staff.", '
+                        '"Yahan Craft Retail Store par Cotton Tote dekha, material achha laga aur staff ne achhe se samjhaya bina kisi rush ke yahan.", '
+                        '"I bought two Canvas Bags at the counter and found billing simple, packing neat, colors varied, and prices completely fair and clear today."]'
+                    )
+                return _mock_groq_response(
+                    '["I checked out Canvas Bags at Craft Retail Store and appreciated how clearly polite staff explained durability and everyday bag care details.", '
+                    '"Craft Retail Store par Cotton Tote kharida aur design variety bahut achhi lagi, aur yahan ke staff ka behaviour bhi polite aur calm tha.", '
+                    '"My purchase of a Canvas Bag went smoothly with quick billing, sturdy neat packing, and polite counter assistance throughout my entire store visit today."]'
+                )
+
+            with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_retail_batches), \
+                 patch.object(groq_service, "_log_ai_event"):
+                await generate_review_endpoint(
+                    schemas.ReviewGenerationRequest(
+                        qr_slug="craft-retail",
+                        business_name="Craft Retail Store",
+                        category="retail",
+                        overall_rating=4,
+                        selected_items=["Cotton Tote", "Canvas Bag"],
+                        session_id="retail-sess-1",
+                        is_refresh=False,
+                    ),
+                    db=db,
+                )
+                db.refresh(scan_row)
+                batch1_aspects = list(scan_row.step_logs.get("used_aspects") or [])
+                batch1_fr_themes = list(scan_row.step_logs.get("used_friction_themes") or [])
+                batch1_fr_slot = scan_row.step_logs.get("last_friction_slot")
+                self.assertEqual(len(batch1_aspects), 3)
+                self.assertEqual(len(batch1_fr_themes), 1)
+                self.assertIn(batch1_fr_slot, (0, 1, 2))
+
+                await generate_review_endpoint(
+                    schemas.ReviewGenerationRequest(
+                        qr_slug="craft-retail",
+                        business_name="Craft Retail Store",
+                        category="retail",
+                        overall_rating=4,
+                        selected_items=["Cotton Tote", "Canvas Bag"],
+                        session_id="retail-sess-1",
+                        is_refresh=True,
+                        previous_reviews=[],
+                    ),
+                    db=db,
+                )
+                db.refresh(scan_row)
+                all_aspects = list(scan_row.step_logs.get("used_aspects") or [])
+                all_fr_themes = list(scan_row.step_logs.get("used_friction_themes") or [])
+                batch2_fr_slot = scan_row.step_logs.get("last_friction_slot")
+
+                # Batch 2 aspects are all new and disjoint from Batch 1; friction theme and slot rotated
+                self.assertEqual(len(all_aspects), 6)
+                self.assertEqual(len(set(all_aspects)), 6)
+                self.assertEqual(len(all_fr_themes), 2)
+                self.assertEqual(len(set(all_fr_themes)), 2)
+                self.assertNotEqual(batch2_fr_slot, batch1_fr_slot)
+        finally:
+            db.close()
+            engine.dispose()
+
+    async def test_aspect_pool_3_refreshes_oldest_reuse_and_no_duplicates_all_pools(self):
+        from sqlalchemy import create_engine, text
+        from sqlalchemy.orm import sessionmaker
+        from sqlalchemy.pool import StaticPool
+        import models
+        import schemas
+        from routers.scan import generate_review_endpoint
+
+        # 1) Direct test: when <3 unused aspects remain (or 0 remain), _select_distinct_aspects reuses oldest excluded first
+        sample_pool = ["a0", "a1", "a2", "a3", "a4", "a5", "a6"]
+        pick_one_left = groq_service._select_distinct_aspects(sample_pool, excluded_aspects=["a0", "a1", "a2", "a3", "a4", "a5"])
+        self.assertEqual(len(pick_one_left), 3)
+        self.assertEqual(len(set(pick_one_left)), 3)
+        self.assertEqual(pick_one_left, ["a6", "a0", "a1"])
+
+        pick_zero_left = groq_service._select_distinct_aspects(sample_pool, excluded_aspects=["a2", "a3", "a4", "a5", "a6", "a0", "a1"])
+        self.assertEqual(pick_zero_left, ["a2", "a3", "a4"])
+
+        # 2) Simulate 1 initial + 3 refreshes in one DB session across EVERY aspect pool
+        pool_cases = [
+            ("retail", "retail", "service"),
+            ("food", "restaurant", "food"),
+            ("salon", "salon", "service"),
+            ("clinic", "clinic", "service"),
+            ("coaching", "coaching institute", "service"),
+            ("default", "gym", "service"),
+        ]
+
+        engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        models.Base.metadata.create_all(
+            bind=engine,
+            tables=[
+                models.User.__table__,
+                models.Business.__table__,
+                models.MenuItem.__table__,
+                models.QRCode.__table__,
+                models.GeneratedReviewHistory.__table__,
+            ],
+        )
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE TABLE IF NOT EXISTS scan_events ("
+                "id INTEGER PRIMARY KEY, qr_code_id INTEGER, business_id INTEGER, session_id TEXT, "
+                "stage TEXT, qr_slug TEXT, step_logs JSON, redirected_to_google BOOLEAN, "
+                "time_spent_seconds INTEGER, overall_rating INTEGER, food_rating INTEGER, "
+                "service_rating INTEGER, atmosphere_rating INTEGER, selected_items TEXT, "
+                "meal_type TEXT, price_range TEXT, seating_type TEXT, wait_time TEXT, "
+                "review_variant INTEGER, review_text TEXT, language TEXT, was_negative BOOLEAN, "
+                "device_type TEXT, user_agent TEXT, review_language TEXT, ip_hash TEXT, "
+                "hour_of_day INTEGER, day_of_week INTEGER, scanned_at DATETIME, updated_at DATETIME)"
+            ))
+        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        db = SessionLocal()
+        try:
+            owner = models.User(email="pools@glow.com", full_name="Owner", is_active=True, plan="premium")
+            db.add(owner)
+            db.commit()
+            db.refresh(owner)
+
+            for idx, (expected_pool_key, cat_name, btype) in enumerate(pool_cases):
+                slug = f"pool-{expected_pool_key}-{idx}"
+                sess_id = f"sess-{expected_pool_key}-{idx}"
+                biz = models.Business(
+                    owner_id=owner.id, name=f"Biz {expected_pool_key}", slug=slug,
+                    category=cat_name, business_type=btype, city="Pune", area_locality="Kothrud",
+                )
+                db.add(biz)
+                db.commit()
+                db.refresh(biz)
+                qr = models.QRCode(business_id=biz.id, label="Main", slug=slug, is_active=True)
+                db.add(qr)
+                scan_row = models.ScanEvent(qr_code_id=qr.id, business_id=biz.id, session_id=sess_id, step_logs={})
+                db.add(scan_row)
+                db.commit()
+
+                batches_focuses: list[list[str]] = []
+                distinct_batches = [
+                    (
+                        f'["I went to Biz {expected_pool_key} for Service Alpha and appreciated how calm front counter staff explained scheduling details very clearly without hurry today.", '
+                        f'"Yahan Service Beta ka poora kaam bahut achha laga, aur poore staff team ne har step ko bahut achhe se aur calmly samjhaya visit mein.", '
+                        f'"I selected Service Gamma on arrival and felt really glad about the steady pace, fair price, tidy desk, and helpful reception guidance today."]'
+                    ),
+                    (
+                        f'["Morning appointment for Service Beta worked smoothly because desk coordinators verified every basic record accurately and kept paperwork simple right from start today.", '
+                        f'"Maine Service Gamma ke liye slot booking ki, aur poori team ka behaviour kaafi cooperative aur respectful raha bina kisi rush ke yahan.", '
+                        f'"Choosing Service Alpha turned out reliable thanks to punctual handling, tidy stations, warm hospitality, and clear billing answers before leaving the front desk today."]'
+                    ),
+                    (
+                        f'["Afternoon check-in around Service Gamma stayed pleasant since polite assistants answered basic questions directly and kept counters very neatly organized from arrival onward.", '
+                        f'"Yahan par Service Alpha lena kaafi sahi raha, aur unhone aakhir tak har zaroori instruction bilkul seedhe aur bade aaram se sabko batayi.", '
+                        f'"Completing Service Beta felt straightforward as experienced specialists maintained steady attention, transparent timing, clean setup, and patient manners right throughout our scheduled visit."]'
+                    ),
+                    (
+                        f'["Evening trip involving Service Alpha left a calm impression where friendly desk helpers confirmed preferences promptly and delivered tidy outcomes without extra fuss.", '
+                        f'"Poore visit ke dauraan Service Beta ke liye unhone bahut dhyan se guide kiya aur saara kaam theek se ho gaya bina confusion ke.", '
+                        f'"Opting for Service Gamma brought dependable quality alongside respectful conversation, clean organization, clear updates, and fair value at final billing checkout today."]'
+                    ),
+                ]
+
+                def fake_prompt_capture(**kwargs):
+                    prompt_txt = kwargs["messages"][1]["content"]
+                    f1 = next(ln.split("Review 1 focus:", 1)[1].strip() for ln in prompt_txt.splitlines() if ln.startswith("- Review 1 focus:"))
+                    f2 = next(ln.split("Review 2 focus:", 1)[1].strip() for ln in prompt_txt.splitlines() if ln.startswith("- Review 2 focus:"))
+                    f3 = next(ln.split("Review 3 focus:", 1)[1].strip() for ln in prompt_txt.splitlines() if ln.startswith("- Review 3 focus:"))
+                    batches_focuses.append([f1, f2, f3])
+                    idx_b = (len(batches_focuses) - 1) % len(distinct_batches)
+                    return _mock_groq_response(distinct_batches[idx_b])
+
+                with patch.object(groq_service.client.chat.completions, "create", side_effect=fake_prompt_capture), \
+                     patch.object(groq_service, "_log_ai_event"):
+                    for step_idx in range(4):  # 1 initial + 3 refreshes
+                        await generate_review_endpoint(
+                            schemas.ReviewGenerationRequest(
+                                qr_slug=slug,
+                                business_name=f"Biz {expected_pool_key}",
+                                category=cat_name,
+                                overall_rating=5,
+                                selected_items=["Service Alpha", "Service Beta", "Service Gamma"],
+                                session_id=sess_id,
+                                is_refresh=(step_idx > 0),
+                                previous_reviews=[],
+                            ),
+                            db=db,
+                        )
+
+                self.assertEqual(len(batches_focuses), 4)
+                expected_pool = set(groq_service._ASPECT_POOLS[expected_pool_key])
+                for b_idx, batch in enumerate(batches_focuses):
+                    self.assertEqual(len(batch), 3, msg=f"{expected_pool_key} batch {b_idx}")
+                    self.assertTrue(all(a.strip() for a in batch), msg=f"{expected_pool_key} batch {b_idx}")
+                    self.assertEqual(len(set(batch)), 3, msg=f"{expected_pool_key} batch {b_idx}")
+                    self.assertTrue(set(batch).issubset(expected_pool), msg=f"{expected_pool_key} batch {b_idx}")
+                # No aspect repeats in consecutive batches across all 3 refreshes
+                for prev_b, next_b in zip(batches_focuses, batches_focuses[1:]):
+                    self.assertEqual(set(prev_b) & set(next_b), set(), msg=f"{expected_pool_key}: {prev_b} vs {next_b}")
+        finally:
+            db.close()
+            engine.dispose()
 
 
 if __name__ == "__main__":

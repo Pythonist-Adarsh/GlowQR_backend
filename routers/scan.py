@@ -218,14 +218,21 @@ def _decide_location_mention_for_session(db: Session, scan, business_id) -> bool
 async def generate_review_endpoint(req: schemas.ReviewGenerationRequest, db: Session = Depends(get_db)):
     refresh_count = 0
     scan = None
+    used_aspects: list[str] = []
+    used_friction_themes: list[str] = []
+    last_friction_slot = None
     if req.session_id:
         query = db.query(models.ScanEvent).filter(models.ScanEvent.session_id == req.session_id)
         if req.is_refresh:
             query = query.with_for_update()
         scan = query.first()
         if scan:
-            logs = dict(scan.step_logs or {})
+            logs = dict(getattr(scan, "step_logs", None) or {})
             refresh_count = int(logs.get("refresh_count", 0) or 0)
+            used_aspects = [str(a) for a in (logs.get("used_aspects") or []) if str(a).strip()]
+            used_friction_themes = [str(t) for t in (logs.get("used_friction_themes") or []) if str(t).strip()]
+            if isinstance(logs.get("last_friction_slot"), int):
+                last_friction_slot = logs["last_friction_slot"]
 
     if req.is_refresh:
         if not req.session_id or not scan:
@@ -285,11 +292,31 @@ async def generate_review_endpoint(req: schemas.ReviewGenerationRequest, db: Ses
         area_locality=effective_area,
         business_recent_reviews=business_recent_reviews,
         allow_location_mention=allow_location_mention,
+        excluded_aspects=used_aspects,
+        excluded_friction_themes=used_friction_themes,
+        last_friction_slot=last_friction_slot,
     )
 
     if isinstance(gen_result, dict):
         variants = gen_result.get("reviews", [])
         ai_generated = gen_result.get("ai_generated_reviews", [])
+        if scan is not None:
+            new_aspects = [str(a) for a in (gen_result.get("used_aspects") or []) if str(a).strip()]
+            new_friction_theme = gen_result.get("friction_theme")
+            new_friction_slot = gen_result.get("friction_slot")
+            if new_aspects or new_friction_theme or new_friction_slot is not None:
+                step_logs_next = dict(getattr(scan, "step_logs", None) or {})
+                merged_aspects = [asp for asp in used_aspects if asp not in new_aspects] + new_aspects
+                step_logs_next["used_aspects"] = merged_aspects
+                if new_friction_theme:
+                    merged_fr = list(used_friction_themes)
+                    if new_friction_theme not in merged_fr:
+                        merged_fr.append(new_friction_theme)
+                    step_logs_next["used_friction_themes"] = merged_fr
+                if isinstance(new_friction_slot, int):
+                    step_logs_next["last_friction_slot"] = new_friction_slot
+                scan.step_logs = step_logs_next
+                db.commit()
     else:
         variants = list(gen_result or [])
         ai_generated = []
