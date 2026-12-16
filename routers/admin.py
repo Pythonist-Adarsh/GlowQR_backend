@@ -214,9 +214,24 @@ def approve_upgrade_patch(
     if req.status != 'pending':
         raise HTTPException(status_code=400, detail=f"Request already processed ({req.status})")
 
-    from services.subscription_service import activate_subscription_from_request, get_plan_config
+    from services.subscription_service import activate_subscription_from_request, get_plan_config, PLANS, LEGACY_BILLING_DAYS
 
-    if data and data.plan_id:
+    has_valid_stored_plan = (
+        req.billing_cycle in PLANS or req.billing_cycle in LEGACY_BILLING_DAYS
+    ) and (req.amount_paid is not None and req.amount_paid > 0)
+
+    if has_valid_stored_plan:
+        if data and data.plan_id and data.plan_id != req.billing_cycle:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Order already has plan '{req.billing_cycle}' and amount {req.amount_paid}; cannot change to '{data.plan_id}'.",
+            )
+    else:
+        if not (data and data.plan_id):
+            raise HTTPException(
+                status_code=400,
+                detail="Order has no valid plan; please select '1-year' or '2-year'.",
+            )
         plan_cfg = get_plan_config(data.plan_id)
         req.plan_requested = plan_cfg["plan"]
         req.billing_cycle = plan_cfg["plan_id"]
@@ -944,7 +959,42 @@ def verify_payment_order(
 
     from services.subscription_service import get_plan_config, calculate_new_expiry, PLANS, LEGACY_BILLING_DAYS
 
-    plan_cfg = get_plan_config(data.plan_id) if (data and data.plan_id) else None
+    plan_name_lower = (order.plan_name or "").lower()
+    if '2-year' in plan_name_lower:
+        stored_cycle = '2-year'
+        stored_days = PLANS['2-year']['duration_days']
+    elif '1-year' in plan_name_lower:
+        stored_cycle = '1-year'
+        stored_days = PLANS['1-year']['duration_days']
+    elif 'yearly' in plan_name_lower:
+        stored_cycle = 'yearly'
+        stored_days = LEGACY_BILLING_DAYS['yearly']
+    elif 'quarterly' in plan_name_lower:
+        stored_cycle = 'quarterly'
+        stored_days = LEGACY_BILLING_DAYS['quarterly']
+    elif 'monthly' in plan_name_lower:
+        stored_cycle = 'monthly'
+        stored_days = LEGACY_BILLING_DAYS['monthly']
+    else:
+        stored_cycle = None
+        stored_days = None
+
+    has_valid_stored_order = (stored_cycle is not None) and (order.amount is not None and order.amount > 0)
+
+    if has_valid_stored_order:
+        if data and data.plan_id and data.plan_id != stored_cycle:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Order already has plan '{stored_cycle}' and amount ₹{order.amount}; cannot change to '{data.plan_id}'.",
+            )
+        plan_cfg = None
+    else:
+        if not (data and data.plan_id):
+            raise HTTPException(
+                status_code=400,
+                detail="Order has no valid plan; please select '1-year' or '2-year'.",
+            )
+        plan_cfg = get_plan_config(data.plan_id)
 
     order.status = 'verified'
     now = datetime.now(timezone.utc)
@@ -962,23 +1012,9 @@ def verify_payment_order(
             order.amount = plan_cfg["amount_rs"]
             amount_paise = plan_cfg["amount_paise"]
         else:
-            plan_name_lower = (order.plan_name or "").lower()
             plan_req = 'premium' if 'premium' in plan_name_lower else 'basic'
-            if '2-year' in plan_name_lower:
-                billing_cycle = '2-year'
-                duration_days = PLANS['2-year']['duration_days']
-            elif '1-year' in plan_name_lower:
-                billing_cycle = '1-year'
-                duration_days = PLANS['1-year']['duration_days']
-            elif 'yearly' in plan_name_lower:
-                billing_cycle = 'yearly'
-                duration_days = LEGACY_BILLING_DAYS['yearly']
-            elif 'quarterly' in plan_name_lower:
-                billing_cycle = 'quarterly'
-                duration_days = LEGACY_BILLING_DAYS['quarterly']
-            else:
-                billing_cycle = 'monthly'
-                duration_days = LEGACY_BILLING_DAYS['monthly']
+            billing_cycle = stored_cycle
+            duration_days = stored_days
             amount_paise = order.amount * 100
 
         expires_at = calculate_new_expiry(user, duration_days, now)
