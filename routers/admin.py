@@ -216,23 +216,25 @@ def approve_upgrade_patch(
 
     from services.subscription_service import activate_subscription_from_request, get_plan_config, PLANS, LEGACY_BILLING_DAYS
 
+    req_plan_id = data.plan_id if isinstance(data, schemas.AdminApprovePlanRequest) else None
+
     has_valid_stored_plan = (
         req.billing_cycle in PLANS or req.billing_cycle in LEGACY_BILLING_DAYS
     ) and (req.amount_paid is not None and req.amount_paid > 0)
 
     if has_valid_stored_plan:
-        if data and data.plan_id and data.plan_id != req.billing_cycle:
+        if req_plan_id and req_plan_id != req.billing_cycle:
             raise HTTPException(
                 status_code=400,
-                detail=f"Order already has plan '{req.billing_cycle}' and amount {req.amount_paid}; cannot change to '{data.plan_id}'.",
+                detail=f"Order already has plan '{req.billing_cycle}' and amount {req.amount_paid}; cannot change to '{req_plan_id}'.",
             )
     else:
-        if not (data and data.plan_id):
+        if not req_plan_id:
             raise HTTPException(
                 status_code=400,
                 detail="Order has no valid plan; please select '1-year' or '2-year'.",
             )
-        plan_cfg = get_plan_config(data.plan_id)
+        plan_cfg = get_plan_config(req_plan_id)
         req.plan_requested = plan_cfg["plan"]
         req.billing_cycle = plan_cfg["plan_id"]
         req.amount_paid = plan_cfg["amount_paise"]
@@ -981,20 +983,22 @@ def verify_payment_order(
 
     has_valid_stored_order = (stored_cycle is not None) and (order.amount is not None and order.amount > 0)
 
+    req_plan_id = data.plan_id if isinstance(data, schemas.AdminApprovePlanRequest) else None
+
     if has_valid_stored_order:
-        if data and data.plan_id and data.plan_id != stored_cycle:
+        if req_plan_id and req_plan_id != stored_cycle:
             raise HTTPException(
                 status_code=400,
-                detail=f"Order already has plan '{stored_cycle}' and amount ₹{order.amount}; cannot change to '{data.plan_id}'.",
+                detail=f"Order already has plan '{stored_cycle}' and amount ₹{order.amount}; cannot change to '{req_plan_id}'.",
             )
         plan_cfg = None
     else:
-        if not (data and data.plan_id):
+        if not req_plan_id:
             raise HTTPException(
                 status_code=400,
                 detail="Order has no valid plan; please select '1-year' or '2-year'.",
             )
-        plan_cfg = get_plan_config(data.plan_id)
+        plan_cfg = get_plan_config(req_plan_id)
 
     order.status = 'verified'
     now = datetime.now(timezone.utc)
