@@ -1,7 +1,56 @@
 from datetime import datetime, timedelta, timezone
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 import models
 from services.email_service import send_renewal_confirmed_alert, send_activation_email
+
+PLANS = {
+    "1-year": {
+        "plan_id": "1-year",
+        "plan": "premium",
+        "name": "Premium – 1 Year",
+        "amount_rs": 2000,
+        "amount_paise": 200000,
+        "duration_days": 365,
+    },
+    "2-year": {
+        "plan_id": "2-year",
+        "plan": "premium",
+        "name": "Premium – 2 Years",
+        "amount_rs": 3000,
+        "amount_paise": 300000,
+        "duration_days": 730,
+    },
+}
+
+LEGACY_BILLING_DAYS = {
+    "monthly": 30,
+    "quarterly": 90,
+    "yearly": 365,
+}
+
+
+def get_plan_config(plan_id: str) -> dict:
+    """Return server-side pricing config for a valid new plan_id, or raise 400."""
+    if plan_id not in PLANS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid plan_id '{plan_id}'. Allowed values: '1-year', '2-year'.",
+        )
+    return PLANS[plan_id]
+
+
+def calculate_new_expiry(user: models.User | None, duration_days: int, now: datetime) -> datetime:
+    """Extend from current plan_expires_at on early renewal, otherwise from now."""
+    base_date = now
+    if user and user.plan not in ("trial", "expired", None) and user.plan_expires_at:
+        current_expiry = user.plan_expires_at
+        if current_expiry.tzinfo is None:
+            current_expiry = current_expiry.replace(tzinfo=timezone.utc)
+        if current_expiry > now:
+            base_date = current_expiry
+    return base_date + timedelta(days=duration_days)
+
 
 def activate_subscription_from_request(req: models.UpgradeRequest, db: Session):
     """
@@ -11,34 +60,37 @@ def activate_subscription_from_request(req: models.UpgradeRequest, db: Session):
     if req.status != 'pending':
         # Idempotency check: if already processed, don't double-activate.
         return req.expires_at
-        
+
+    if req.billing_cycle in PLANS:
+        duration_days = PLANS[req.billing_cycle]["duration_days"]
+    elif req.billing_cycle in LEGACY_BILLING_DAYS:
+        duration_days = LEGACY_BILLING_DAYS[req.billing_cycle]
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported billing_cycle '{req.billing_cycle}' on upgrade request.",
+        )
+
     req.status = 'verified'
     now = datetime.now(timezone.utc)
     req.activated_at = now
-    
-    if req.billing_cycle == '2-year':
-        req.expires_at = now + timedelta(days=730)
-    elif req.billing_cycle in ('1-year', 'yearly'):
-        req.expires_at = now + timedelta(days=365)
-    elif req.billing_cycle == 'quarterly':
-        req.expires_at = now + timedelta(days=90)
-    else:
-        req.expires_at = now + timedelta(days=30)
-    
+
     user = db.query(models.User).filter(models.User.id == req.user_id).first()
+    req.expires_at = calculate_new_expiry(user, duration_days, now)
+
     if user:
         user.plan = req.plan_requested
         user.billing_cycle = req.billing_cycle
         user.plan_expires_at = req.expires_at
         user.renewal_reminder_sent = False
-        
+
         # Activate QR codes
         businesses = db.query(models.Business).filter(models.Business.owner_id == user.id).all()
         for business in businesses:
             qr_codes = db.query(models.QRCode).filter(models.QRCode.business_id == business.id).all()
             for qr in qr_codes:
                 qr.is_active = True
-        
+
     sub = models.Subscription(
         user_id=req.user_id,
         plan=req.plan_requested,
@@ -50,7 +102,7 @@ def activate_subscription_from_request(req: models.UpgradeRequest, db: Session):
     )
     db.add(sub)
     db.commit()
-    
+
     if user:
         if req.request_type == 'renewal':
             send_renewal_confirmed_alert(
@@ -61,5 +113,5 @@ def activate_subscription_from_request(req: models.UpgradeRequest, db: Session):
             )
         else:
             send_activation_email(user, req.business_name, req.plan_requested, req.expires_at)
-    
+
     return req.expires_at

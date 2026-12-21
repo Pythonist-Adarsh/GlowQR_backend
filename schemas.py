@@ -356,13 +356,14 @@ class ContactMessageCreate(BaseModel):
 
 # --- Upgrades ---
 class UpgradeRequestCreate(BaseModel):
-    plan: str
+    plan_id: str
     contact_name: str
     phone: str
-    amount: int
-    billing_cycle: str = "monthly"
     utr_number: Optional[str] = None
     payment_method: str = "upi"
+
+class AdminApprovePlanRequest(BaseModel):
+    plan_id: Optional[str] = None
 
 class AdminSettingsUpdate(BaseModel):
     upi_id: Optional[str] = None

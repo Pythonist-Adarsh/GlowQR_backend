@@ -6,12 +6,13 @@ import models, schemas
 import os
 from datetime import datetime, timedelta, timezone
 from services.email_service import send_upgrade_alert_to_admin
+from services.subscription_service import get_plan_config
 
 router = APIRouter(prefix="/api/upgrade", tags=["Upgrade"])
 
 @router.post("/request")
 def request_upgrade(data: schemas.UpgradeRequestCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
-    amount_paid = data.amount
+    plan_cfg = get_plan_config(data.plan_id)
     business = db.query(models.Business).filter(models.Business.owner_id == current_user.id).first()
     business_name = business.name if business else "Unknown Business"
     
@@ -21,9 +22,9 @@ def request_upgrade(data: schemas.UpgradeRequestCreate, db: Session = Depends(ge
         contact_name=data.contact_name,
         phone=data.phone,
         email=current_user.email,
-        plan_requested=data.plan,
-        billing_cycle=data.billing_cycle,
-        amount_paid=int(amount_paid * 100),
+        plan_requested=plan_cfg["plan"],
+        billing_cycle=plan_cfg["plan_id"],
+        amount_paid=plan_cfg["amount_paise"],
         utr_number=data.utr_number,
         payment_method=data.payment_method
     )
@@ -48,7 +49,8 @@ def request_upgrade(data: schemas.UpgradeRequestCreate, db: Session = Depends(ge
                 "contact_name": data.contact_name,
                 "phone": data.phone,
                 "email": current_user.email,
-                "plan_requested": data.plan,
+                "plan_requested": plan_cfg["name"],
+                "amount_rs": plan_cfg["amount_rs"],
                 "utr_number": data.utr_number,
                 "payment_method": data.payment_method
             },

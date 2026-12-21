@@ -16,14 +16,16 @@ import hashlib
 import base64
 from fastapi import Request
 
+from services.subscription_service import get_plan_config, activate_subscription_from_request
+
 class CashfreeOrderRequest(BaseModel):
-    plan: str
-    amount_paid: int
-    billing_cycle: str = "monthly"
+    plan_id: str
     request_type: str = "renewal"
 
 @router.post("/cashfree/create-order")
 def create_cashfree_order(data: CashfreeOrderRequest, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    plan_cfg = get_plan_config(data.plan_id)
+
     business = db.query(models.Business).filter(models.Business.owner_id == current_user.id).first()
     business_name = business.name if business else "Unknown Business"
     
@@ -35,9 +37,9 @@ def create_cashfree_order(data: CashfreeOrderRequest, db: Session = Depends(get_
         contact_name=current_user.full_name or "Unknown",
         phone=current_user.phone or "Unknown",
         email=current_user.email,
-        plan_requested=data.plan,
-        billing_cycle=data.billing_cycle,
-        amount_paid=int(data.amount_paid * 100),
+        plan_requested=plan_cfg["plan"],
+        billing_cycle=plan_cfg["plan_id"],
+        amount_paid=plan_cfg["amount_paise"],
         status="pending",
         request_type=data.request_type,
         payment_method="cashfree",
@@ -55,7 +57,7 @@ def create_cashfree_order(data: CashfreeOrderRequest, db: Session = Depends(get_
     frontend_url = os.environ.get("FRONTEND_URL", "https://glowqr.com").rstrip('/')
     
     payload = {
-        "order_amount": data.amount_paid,
+        "order_amount": plan_cfg["amount_rs"],
         "order_currency": "INR",
         "order_id": f"GQ-{new_request.id}",
         "customer_details": {
@@ -187,8 +189,8 @@ def get_order_status(order_id: str, db: Session = Depends(get_db)):
         
     # If already verified by webhook
     if upgrade_req.status != "pending":
-        amount_rs = int(upgrade_req.amount_paid // 100) if upgrade_req.amount_paid else 399
-        return {"status": upgrade_req.status, "plan": upgrade_req.plan_requested, "amount": amount_rs}
+        amount_rs = int(upgrade_req.amount_paid // 100) if upgrade_req.amount_paid else 0
+        return {"status": upgrade_req.status, "plan": upgrade_req.plan_requested, "plan_id": upgrade_req.billing_cycle, "amount": amount_rs}
         
     # If still pending, query cashfree directly to see if user actually paid
     if upgrade_req.payment_method == "cashfree":
@@ -211,10 +213,9 @@ def get_order_status(order_id: str, db: Session = Depends(get_db)):
                 order_status = cf_data.get("order_status")
                 if order_status == "PAID":
                     # Manually activate if webhook was missed/delayed
-                    from services.subscription_service import activate_subscription_from_request
                     activate_subscription_from_request(upgrade_req, db)
-                    amount_rs = int(upgrade_req.amount_paid // 100) if upgrade_req.amount_paid else 399
-                    return {"status": "active", "plan": upgrade_req.plan_requested, "amount": amount_rs}
+                    amount_rs = int(upgrade_req.amount_paid // 100) if upgrade_req.amount_paid else 0
+                    return {"status": "active", "plan": upgrade_req.plan_requested, "plan_id": upgrade_req.billing_cycle, "amount": amount_rs}
 
                 else:
                     # ACTIVE, CANCELLED, etc.
