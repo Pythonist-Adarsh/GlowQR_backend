@@ -1,6 +1,7 @@
-from pydantic import BaseModel, EmailStr, Field
-from typing import Optional, List, Any, Dict
+from pydantic import BaseModel, EmailStr, Field, field_validator
+from typing import Optional, List, Any, Dict, Literal
 from datetime import datetime
+import re
 
 # --- Auth ---
 class UserBase(BaseModel):
@@ -25,6 +26,62 @@ class User(UserBase):
 
     class Config:
         from_attributes = True
+
+
+DEFAULT_EARLY_ACCESS_CONSENT_TEXT = "I agree that GlowQR may contact me on WhatsApp and email about 1-Tap."
+
+
+def normalize_indian_whatsapp(raw: str) -> str:
+    cleaned = re.sub(r"[\s\-\(\)]+", "", (raw or "").strip())
+    if cleaned.startswith("+91"):
+        cleaned = cleaned[3:]
+    elif cleaned.startswith("91") and len(cleaned) == 12:
+        cleaned = cleaned[2:]
+    if cleaned.startswith("0") and len(cleaned) == 11:
+        cleaned = cleaned[1:]
+    if not re.fullmatch(r"[6-9]\d{9}", cleaned):
+        raise ValueError("Please enter a valid 10-digit Indian WhatsApp number.")
+    return cleaned
+
+
+class WaitlistLeadCreate(BaseModel):
+    name: str
+    business_name: str
+    whatsapp: str
+    email: EmailStr
+    consent: bool
+    consent_text: Optional[str] = None
+    source: Optional[str] = "early-access"
+    utm_source: Optional[str] = None
+    utm_medium: Optional[str] = None
+    utm_campaign: Optional[str] = None
+    utm_term: Optional[str] = None
+    utm_content: Optional[str] = None
+    website: Optional[str] = None  # honeypot field
+
+    @field_validator("name", "business_name")
+    @classmethod
+    def require_non_empty(cls, v: str) -> str:
+        val = (v or "").strip()
+        if len(val) < 2:
+            raise ValueError("Must be at least 2 characters.")
+        return val[:150]
+
+    @field_validator("whatsapp")
+    @classmethod
+    def validate_whatsapp(cls, v: str) -> str:
+        return normalize_indian_whatsapp(v)
+
+    @field_validator("consent")
+    @classmethod
+    def require_consent(cls, v: bool) -> bool:
+        if not v:
+            raise ValueError("Consent is required to join Early Access.")
+        return True
+
+
+class WaitlistLeadStatusUpdate(BaseModel):
+    status: Literal["New", "Contacted", "Converted"]
 
 class UserResponse(BaseModel):
     user: User
@@ -107,6 +164,62 @@ class Business(BusinessBase):
 
     class Config:
         from_attributes = True
+
+
+DEFAULT_EARLY_ACCESS_CONSENT_TEXT = "I agree that GlowQR may contact me on WhatsApp and email about 1-Tap."
+
+
+def normalize_indian_whatsapp(raw: str) -> str:
+    cleaned = re.sub(r"[\s\-\(\)]+", "", (raw or "").strip())
+    if cleaned.startswith("+91"):
+        cleaned = cleaned[3:]
+    elif cleaned.startswith("91") and len(cleaned) == 12:
+        cleaned = cleaned[2:]
+    if cleaned.startswith("0") and len(cleaned) == 11:
+        cleaned = cleaned[1:]
+    if not re.fullmatch(r"[6-9]\d{9}", cleaned):
+        raise ValueError("Please enter a valid 10-digit Indian WhatsApp number.")
+    return cleaned
+
+
+class WaitlistLeadCreate(BaseModel):
+    name: str
+    business_name: str
+    whatsapp: str
+    email: EmailStr
+    consent: bool
+    consent_text: Optional[str] = None
+    source: Optional[str] = "early-access"
+    utm_source: Optional[str] = None
+    utm_medium: Optional[str] = None
+    utm_campaign: Optional[str] = None
+    utm_term: Optional[str] = None
+    utm_content: Optional[str] = None
+    website: Optional[str] = None  # honeypot field
+
+    @field_validator("name", "business_name")
+    @classmethod
+    def require_non_empty(cls, v: str) -> str:
+        val = (v or "").strip()
+        if len(val) < 2:
+            raise ValueError("Must be at least 2 characters.")
+        return val[:150]
+
+    @field_validator("whatsapp")
+    @classmethod
+    def validate_whatsapp(cls, v: str) -> str:
+        return normalize_indian_whatsapp(v)
+
+    @field_validator("consent")
+    @classmethod
+    def require_consent(cls, v: bool) -> bool:
+        if not v:
+            raise ValueError("Consent is required to join Early Access.")
+        return True
+
+
+class WaitlistLeadStatusUpdate(BaseModel):
+    status: Literal["New", "Contacted", "Converted"]
 
 # --- Onboarding ---
 class OnboardingStep1(BaseModel):
@@ -329,3 +442,59 @@ class PaymentOrderResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+DEFAULT_EARLY_ACCESS_CONSENT_TEXT = "I agree that GlowQR may contact me on WhatsApp and email about 1-Tap."
+
+
+def normalize_indian_whatsapp(raw: str) -> str:
+    cleaned = re.sub(r"[\s\-\(\)]+", "", (raw or "").strip())
+    if cleaned.startswith("+91"):
+        cleaned = cleaned[3:]
+    elif cleaned.startswith("91") and len(cleaned) == 12:
+        cleaned = cleaned[2:]
+    if cleaned.startswith("0") and len(cleaned) == 11:
+        cleaned = cleaned[1:]
+    if not re.fullmatch(r"[6-9]\d{9}", cleaned):
+        raise ValueError("Please enter a valid 10-digit Indian WhatsApp number.")
+    return cleaned
+
+
+class WaitlistLeadCreate(BaseModel):
+    name: str
+    business_name: str
+    whatsapp: str
+    email: EmailStr
+    consent: bool
+    consent_text: Optional[str] = None
+    source: Optional[str] = "early-access"
+    utm_source: Optional[str] = None
+    utm_medium: Optional[str] = None
+    utm_campaign: Optional[str] = None
+    utm_term: Optional[str] = None
+    utm_content: Optional[str] = None
+    website: Optional[str] = None  # honeypot field
+
+    @field_validator("name", "business_name")
+    @classmethod
+    def require_non_empty(cls, v: str) -> str:
+        val = (v or "").strip()
+        if len(val) < 2:
+            raise ValueError("Must be at least 2 characters.")
+        return val[:150]
+
+    @field_validator("whatsapp")
+    @classmethod
+    def validate_whatsapp(cls, v: str) -> str:
+        return normalize_indian_whatsapp(v)
+
+    @field_validator("consent")
+    @classmethod
+    def require_consent(cls, v: bool) -> bool:
+        if not v:
+            raise ValueError("Consent is required to join Early Access.")
+        return True
+
+
+class WaitlistLeadStatusUpdate(BaseModel):
+    status: Literal["New", "Contacted", "Converted"]

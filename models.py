@@ -444,3 +444,24 @@ class GeneratedReviewHistory(Base):
         Index("ix_generated_review_history_biz_created", "business_id", "created_at"),
         Index("ix_generated_review_history_biz_hash", "business_id", "text_hash"),
     )
+
+
+class WaitlistLead(Base):
+    __tablename__ = "waitlist_leads"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    business_name = Column(String, nullable=False)
+    whatsapp = Column(String, unique=True, index=True, nullable=False)
+    email = Column(String, nullable=False)
+    consent = Column(Boolean, nullable=False, default=True)
+    consent_text = Column(String, nullable=False)
+    consent_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    source = Column(String, nullable=False, default="early-access")
+    utm_source = Column(String, nullable=True)
+    utm_medium = Column(String, nullable=True)
+    utm_campaign = Column(String, nullable=True)
+    utm_term = Column(String, nullable=True)
+    utm_content = Column(String, nullable=True)
+    status = Column(String, nullable=False, default="New")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

@@ -1045,3 +1045,105 @@ def get_ai_health(db: Session = Depends(get_db), verified: bool = Depends(verify
             } for f in recent_fallbacks
         ]
     }
+
+
+def _sanitize_csv_cell(value) -> str:
+    s = "" if value is None else str(value)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
+@router.get("/waitlist")
+def get_waitlist_leads(
+    search: str = "",
+    status: str = "all",
+    db: Session = Depends(get_db),
+    verified: bool = Depends(verify_admin),
+):
+    query = db.query(models.WaitlistLead)
+    if status != "all":
+        query = query.filter(models.WaitlistLead.status == status)
+    if search.strip():
+        pattern = f"%{search.strip()}%"
+        query = query.filter(
+            (models.WaitlistLead.name.ilike(pattern))
+            | (models.WaitlistLead.business_name.ilike(pattern))
+            | (models.WaitlistLead.whatsapp.ilike(pattern))
+            | (models.WaitlistLead.email.ilike(pattern))
+        )
+    leads = query.order_by(models.WaitlistLead.created_at.desc()).all()
+    return {
+        "leads": [
+            {
+                "id": l.id,
+                "name": l.name,
+                "business_name": l.business_name,
+                "whatsapp": l.whatsapp,
+                "email": l.email,
+                "consent": l.consent,
+                "consent_text": l.consent_text,
+                "consent_at": l.consent_at.isoformat() if l.consent_at else None,
+                "source": l.source,
+                "utm_source": l.utm_source,
+                "utm_medium": l.utm_medium,
+                "utm_campaign": l.utm_campaign,
+                "status": l.status,
+                "created_at": l.created_at.isoformat() if l.created_at else None,
+            }
+            for l in leads
+        ]
+    }
+
+
+@router.get("/waitlist/export")
+def export_waitlist_leads(
+    db: Session = Depends(get_db),
+    verified: bool = Depends(verify_admin),
+):
+    leads = db.query(models.WaitlistLead).order_by(models.WaitlistLead.created_at.desc()).all()
+    output = StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "ID", "Name", "Business Name", "WhatsApp", "Email",
+        "Consent", "Consent Text", "Consent At", "Source",
+        "UTM Source", "UTM Medium", "UTM Campaign", "Status", "Created At"
+    ])
+    for l in leads:
+        writer.writerow([
+            l.id,
+            _sanitize_csv_cell(l.name),
+            _sanitize_csv_cell(l.business_name),
+            _sanitize_csv_cell(l.whatsapp),
+            _sanitize_csv_cell(l.email),
+            l.consent,
+            _sanitize_csv_cell(l.consent_text),
+            l.consent_at.isoformat() if l.consent_at else "",
+            _sanitize_csv_cell(l.source),
+            _sanitize_csv_cell(l.utm_source or ""),
+            _sanitize_csv_cell(l.utm_medium or ""),
+            _sanitize_csv_cell(l.utm_campaign or ""),
+            _sanitize_csv_cell(l.status),
+            l.created_at.isoformat() if l.created_at else "",
+        ])
+    output.seek(0)
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=glowqr_1tap_early_access.csv"},
+    )
+
+
+@router.patch("/waitlist/{id}/status")
+def update_waitlist_lead_status(
+    id: int,
+    data: schemas.WaitlistLeadStatusUpdate,
+    db: Session = Depends(get_db),
+    verified: bool = Depends(verify_admin),
+):
+    lead = db.query(models.WaitlistLead).filter(models.WaitlistLead.id == id).first()
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    lead.status = data.status
+    db.commit()
+    return {"message": "Status updated", "status": lead.status}
