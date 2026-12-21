@@ -61,10 +61,13 @@ def run_daily_renewal_jobs():
         ).all()
 
         for user in potential_users:
-            is_yearly = (user.billing_cycle == 'yearly')
+            is_yearly = user.billing_cycle in ('1-year', '2-year', 'yearly')
             threshold = thirty_days_from_now if is_yearly else seven_days_from_now
             
-            if user.plan_expires_at <= threshold:
+            exp = user.plan_expires_at
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            if exp <= threshold:
                 # Send reminder alert
                 expiry_date_str = user.plan_expires_at.strftime("%B %d, %Y") if user.plan_expires_at else "soon"
                 send_renewal_reminder_alert(
@@ -73,7 +76,9 @@ def run_daily_renewal_jobs():
                     plan=user.plan,
                     expiry_date=expiry_date_str,
                     upi_id=upi_id,
-                    amount="₹1,899" if (is_yearly and user.plan == 'basic') else
+                    amount="₹3,000" if user.billing_cycle == '2-year' else
+                           "₹2,000" if user.billing_cycle == '1-year' else
+                           "₹1,899" if (is_yearly and user.plan == 'basic') else
                            "₹4,799" if (is_yearly and user.plan == 'premium') else
                            "₹199" if user.plan == 'basic' else "₹499"
                 )

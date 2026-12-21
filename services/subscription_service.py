@@ -16,7 +16,9 @@ def activate_subscription_from_request(req: models.UpgradeRequest, db: Session):
     now = datetime.now(timezone.utc)
     req.activated_at = now
     
-    if req.billing_cycle == 'yearly':
+    if req.billing_cycle == '2-year':
+        req.expires_at = now + timedelta(days=730)
+    elif req.billing_cycle in ('1-year', 'yearly'):
         req.expires_at = now + timedelta(days=365)
     elif req.billing_cycle == 'quarterly':
         req.expires_at = now + timedelta(days=90)

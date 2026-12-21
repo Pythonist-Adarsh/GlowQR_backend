@@ -938,9 +938,19 @@ def verify_payment_order(order_id: str, db: Session = Depends(get_db), verified:
         else:
             plan_req = 'basic'
             
-        if 'yearly' in order.plan_name.lower():
+        plan_lower = (order.plan_name or '').lower()
+        if '2-year' in plan_lower:
+            billing_cycle = '2-year'
+            expires_at = now + timedelta(days=730)
+        elif '1-year' in plan_lower:
+            billing_cycle = '1-year'
+            expires_at = now + timedelta(days=365)
+        elif 'yearly' in plan_lower:
             billing_cycle = 'yearly'
             expires_at = now + timedelta(days=365)
+        elif 'quarterly' in plan_lower:
+            billing_cycle = 'quarterly'
+            expires_at = now + timedelta(days=90)
         else:
             billing_cycle = 'monthly'
             expires_at = now + timedelta(days=30)
