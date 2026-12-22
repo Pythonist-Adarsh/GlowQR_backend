@@ -67,50 +67,55 @@ def activate_subscription_from_request(req: models.UpgradeRequest, db: Session):
             detail=f"Unsupported billing_cycle '{req.billing_cycle}' on upgrade request.",
         )
 
-    # Atomic conditional claim prevents concurrent webhook + get_order_status from activating twice.
-    claimed_rows = (
-        db.query(models.UpgradeRequest)
-        .filter(
-            models.UpgradeRequest.id == req.id,
-            models.UpgradeRequest.status == 'pending',
+    # Atomic conditional claim + activation in a single transaction; rollback on any failure so retry works.
+    try:
+        claimed_rows = (
+            db.query(models.UpgradeRequest)
+            .filter(
+                models.UpgradeRequest.id == req.id,
+                models.UpgradeRequest.status == 'pending',
+            )
+            .update({"status": 'verified'}, synchronize_session=False)
         )
-        .update({"status": 'verified'}, synchronize_session=False)
-    )
-    if claimed_rows == 0:
+        if claimed_rows == 0:
+            db.refresh(req)
+            return req.expires_at
+
+        req.status = 'verified'
+        now = datetime.now(timezone.utc)
+        req.activated_at = now
+
+        user = db.query(models.User).filter(models.User.id == req.user_id).first()
+        req.expires_at = calculate_new_expiry(user, duration_days, now)
+
+        if user:
+            user.plan = req.plan_requested
+            user.billing_cycle = req.billing_cycle
+            user.plan_expires_at = req.expires_at
+            user.renewal_reminder_sent = False
+
+            # Activate QR codes
+            businesses = db.query(models.Business).filter(models.Business.owner_id == user.id).all()
+            for business in businesses:
+                qr_codes = db.query(models.QRCode).filter(models.QRCode.business_id == business.id).all()
+                for qr in qr_codes:
+                    qr.is_active = True
+
+        sub = models.Subscription(
+            user_id=req.user_id,
+            plan=req.plan_requested,
+            status='active',
+            current_period_start=now,
+            current_period_end=req.expires_at,
+            amount_paise=req.amount_paid,
+            is_test=getattr(req, 'is_test', False)
+        )
+        db.add(sub)
+        db.commit()
+    except Exception:
+        db.rollback()
         db.refresh(req)
-        return req.expires_at
-
-    req.status = 'verified'
-    now = datetime.now(timezone.utc)
-    req.activated_at = now
-
-    user = db.query(models.User).filter(models.User.id == req.user_id).first()
-    req.expires_at = calculate_new_expiry(user, duration_days, now)
-
-    if user:
-        user.plan = req.plan_requested
-        user.billing_cycle = req.billing_cycle
-        user.plan_expires_at = req.expires_at
-        user.renewal_reminder_sent = False
-
-        # Activate QR codes
-        businesses = db.query(models.Business).filter(models.Business.owner_id == user.id).all()
-        for business in businesses:
-            qr_codes = db.query(models.QRCode).filter(models.QRCode.business_id == business.id).all()
-            for qr in qr_codes:
-                qr.is_active = True
-
-    sub = models.Subscription(
-        user_id=req.user_id,
-        plan=req.plan_requested,
-        status='active',
-        current_period_start=now,
-        current_period_end=req.expires_at,
-        amount_paise=req.amount_paid,
-        is_test=getattr(req, 'is_test', False)
-    )
-    db.add(sub)
-    db.commit()
+        raise
 
     if user:
         if req.request_type == 'renewal':

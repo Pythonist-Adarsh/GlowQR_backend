@@ -1000,56 +1000,75 @@ def verify_payment_order(
             )
         plan_cfg = get_plan_config(req_plan_id)
 
-    order.status = 'verified'
-    now = datetime.now(timezone.utc)
-    order.verified_at = now
-    order.verified_by_admin = "admin" # from verified dependency
-    
-    user = db.query(models.User).join(models.Business, models.Business.owner_id == models.User.id).filter(models.Business.id == order.business_id).first()
-    business = db.query(models.Business).filter(models.Business.id == order.business_id).first()
-    
-    if user:
-        if plan_cfg:
-            plan_req = plan_cfg["plan"]
-            billing_cycle = plan_cfg["plan_id"]
-            duration_days = plan_cfg["duration_days"]
-            order.amount = plan_cfg["amount_rs"]
-            amount_paise = plan_cfg["amount_paise"]
-        else:
-            plan_req = 'premium' if 'premium' in plan_name_lower else 'basic'
-            billing_cycle = stored_cycle
-            duration_days = stored_days
-            amount_paise = order.amount * 100
-
-        expires_at = calculate_new_expiry(user, duration_days, now)
-            
-        user.plan = plan_req
-        user.billing_cycle = billing_cycle
-        user.plan_expires_at = expires_at
-        user.renewal_reminder_sent = False
-        
-        # Activate QR codes
-        qr_codes = db.query(models.QRCode).filter(models.QRCode.business_id == business.id).all()
-        for qr in qr_codes:
-            qr.is_active = True
-            
-        sub = models.Subscription(
-            user_id=user.id,
-            plan=plan_req,
-            status='active',
-            current_period_start=now,
-            current_period_end=expires_at,
-            amount_paise=amount_paise
+    try:
+        claimed_rows = (
+            db.query(models.PaymentOrder)
+            .filter(
+                models.PaymentOrder.id == order.id,
+                models.PaymentOrder.status == 'utr_submitted',
+            )
+            .update({"status": 'verified'}, synchronize_session=False)
         )
-        db.add(sub)
+        if claimed_rows == 0:
+            db.refresh(order)
+            raise HTTPException(status_code=400, detail=f"Order is not in utr_submitted state (current: {order.status})")
+
+        order.status = 'verified'
+        now = datetime.now(timezone.utc)
+        order.verified_at = now
+        order.verified_by_admin = "admin" # from verified dependency
         
-        # We can simulate sending the activation email if needed
+        user = db.query(models.User).join(models.Business, models.Business.owner_id == models.User.id).filter(models.Business.id == order.business_id).first()
+        business = db.query(models.Business).filter(models.Business.id == order.business_id).first()
+        expires_at = None
+        plan_req = None
+        
+        if user:
+            if plan_cfg:
+                plan_req = plan_cfg["plan"]
+                billing_cycle = plan_cfg["plan_id"]
+                duration_days = plan_cfg["duration_days"]
+                order.amount = plan_cfg["amount_rs"]
+                amount_paise = plan_cfg["amount_paise"]
+            else:
+                plan_req = 'premium' if 'premium' in plan_name_lower else 'basic'
+                billing_cycle = stored_cycle
+                duration_days = stored_days
+                amount_paise = order.amount * 100
+
+            expires_at = calculate_new_expiry(user, duration_days, now)
+                
+            user.plan = plan_req
+            user.billing_cycle = billing_cycle
+            user.plan_expires_at = expires_at
+            user.renewal_reminder_sent = False
+            
+            # Activate QR codes
+            qr_codes = db.query(models.QRCode).filter(models.QRCode.business_id == business.id).all()
+            for qr in qr_codes:
+                qr.is_active = True
+                
+            sub = models.Subscription(
+                user_id=user.id,
+                plan=plan_req,
+                status='active',
+                current_period_start=now,
+                current_period_end=expires_at,
+                amount_paise=amount_paise
+            )
+            db.add(sub)
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        db.refresh(order)
+        raise
+
+    if user and expires_at is not None:
         try:
             send_activation_email(user, business.name, plan_req, expires_at)
         except Exception as e:
             print(f"Failed to send activation email: {e}")
-
-    db.commit()
     
     return {"message": "Payment order verified and plan activated successfully"}
 
