@@ -12,10 +12,29 @@ from services.email_service import send_password_reset_email
 
 router = APIRouter(prefix="/api/auth", tags=["Auth"])
 
+def normalize_email_for_dedup(email: str) -> str:
+    """Normalise Gmail (+tag & dots) for duplicate registration checks only."""
+    cleaned = (email or "").strip().lower()
+    if "@" not in cleaned:
+        return cleaned
+    local, domain = cleaned.split("@", 1)
+    if domain in ("gmail.com", "googlemail.com"):
+        local = local.split("+", 1)[0].replace(".", "")
+        domain = "gmail.com"
+    return f"{local}@{domain}"
+
+
 @router.post("/register", response_model=schemas.UserResponse)
 def register_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
-    email_lower = user.email.lower()
-    db_user = db.query(models.User).filter(models.User.email.ilike(email_lower)).first()
+    email_lower = user.email.strip().lower()
+    norm_email = normalize_email_for_dedup(email_lower)
+    if norm_email.endswith("@gmail.com"):
+        candidates = db.query(models.User).filter(
+            models.User.email.ilike("%@gmail.com") | models.User.email.ilike("%@googlemail.com")
+        ).all()
+        db_user = next((u for u in candidates if normalize_email_for_dedup(u.email) == norm_email), None)
+    else:
+        db_user = db.query(models.User).filter(models.User.email.ilike(email_lower)).first()
     if db_user:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Email already registered")
     
@@ -148,6 +167,7 @@ def get_me(db: Session = Depends(get_db), current_user: models.User = Depends(ge
             "plan": current_user.plan,
             "billing_cycle": current_user.billing_cycle,
             "trial_ends_at": current_user.trial_ends_at,
+            "trial_blocked": bool(getattr(current_user, "trial_blocked", False)),
             "current_period_end": current_user.plan_expires_at if current_user.plan_expires_at else (sub.current_period_end if sub else None),
             "subscription_status": sub.status if sub else None,
             "avatar_url": current_user.avatar_url
