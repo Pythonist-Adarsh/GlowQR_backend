@@ -9,7 +9,7 @@ from authlib.integrations.starlette_client import OAuth
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import RedirectResponse, JSONResponse
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
-from database import engine, get_db
+from database import engine, get_db, ensure_schema_columns
 import models, security
 from middleware.rate_limit import setup_rate_limiting
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -35,6 +35,7 @@ from routers.waitlist import router as waitlist_router
 
 load_dotenv(override=True)
 models.Base.metadata.create_all(bind=engine)
+ensure_schema_columns(engine)
 
 app = FastAPI(title="GlowQR API")
 

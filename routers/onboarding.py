@@ -7,6 +7,7 @@ import re
 import secrets
 import json
 from datetime import datetime, timezone
+from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 from services.storage_service import upload_logo_to_cloudinary
 from services.groq_service import extract_menu_from_image
 from services.email_service import send_qr_is_live
@@ -322,6 +323,97 @@ async def complete_onboarding(db: Session = Depends(get_db), current_user: model
 
     business.is_onboarded = True
     business.onboarding_step = 6
+
+    # Trial abuse & duplicate WhatsApp checks (applied ONLY on onboarding complete)
+    def _norm_url(raw_url: Optional[str]) -> str:
+        val = (raw_url or "").strip().lower()
+        if not val or val == "#":
+            return ""
+        parsed = urlparse(val)
+        tracking_keys = {"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "fbclid", "gclid", "si", "ref", "mc_cid", "mc_eid"}
+        kept_qs = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k.lower() not in tracking_keys]
+        clean_path = parsed.path.rstrip("/")
+        return urlunparse((parsed.scheme, parsed.netloc, clean_path, parsed.params, urlencode(kept_qs), ""))
+
+    def _norm_pid(pid: Optional[str]) -> str:
+        return (pid or "").strip().lower()
+
+    def _norm_wa(raw: Optional[str]) -> str:
+        cleaned = re.sub(r"[\s\-()]+", "", (raw or "").strip())
+        if cleaned.startswith("+91"):
+            cleaned = cleaned[3:]
+        elif cleaned.startswith("91") and len(cleaned) == 12:
+            cleaned = cleaned[2:]
+        if cleaned.startswith("0") and len(cleaned) == 11:
+            cleaned = cleaned[1:]
+        return re.sub(r"\D+", "", cleaned)
+
+    def _has_verified_payment(uid: int) -> bool:
+        has_ur = db.query(models.UpgradeRequest.id).filter(
+            models.UpgradeRequest.user_id == uid,
+            models.UpgradeRequest.status == "verified",
+            models.UpgradeRequest.is_test == False,
+        ).first() is not None
+        if has_ur:
+            return True
+        has_po = (
+            db.query(models.PaymentOrder.id)
+            .join(models.Business, models.Business.id == models.PaymentOrder.business_id)
+            .filter(
+                models.Business.owner_id == uid,
+                models.PaymentOrder.status == "verified",
+                models.PaymentOrder.is_test == False,
+            )
+            .first()
+            is not None
+        )
+        return has_po
+
+    my_wa = _norm_wa(business.whatsapp_number)
+    my_url = _norm_url(business.google_review_url)
+    my_pid = _norm_pid(business.place_id)
+
+    other_rows = (
+        db.query(models.Business, models.User)
+        .join(models.User, models.User.id == models.Business.owner_id)
+        .filter(
+            models.Business.owner_id != current_user.id,
+            models.User.account_status != "trashed",
+            models.User.deleted_at.is_(None),
+        )
+        .all()
+    )
+
+    if my_wa:
+        for ob, _ in other_rows:
+            if _norm_wa(ob.whatsapp_number) == my_wa:
+                current_user.duplicate_whatsapp_flag = True
+                break
+
+    trial_blocked = False
+    is_paying = (current_user.plan or "").lower() in ("basic", "premium") or _has_verified_payment(current_user.id)
+    granted_by_admin = db.query(models.AdminAuditLog.id).filter(
+        models.AdminAuditLog.target_user_id == current_user.id,
+        models.AdminAuditLog.action == "grant_trial",
+    ).first() is not None
+
+    if not is_paying and not granted_by_admin and (my_url or my_pid):
+        for ob, ou in other_rows:
+            other_paid = _has_verified_payment(ou.id) or (ou.plan or "").lower() in ("basic", "premium")
+            # Exclude unpaid admin-created demo businesses
+            if getattr(ob, "created_by_admin", False) and not other_paid:
+                continue
+            # Other owner must have had a verified payment or started a trial
+            if not (other_paid or ou.trial_ends_at is not None):
+                continue
+            url_match = bool(my_url and _norm_url(ob.google_review_url) == my_url)
+            pid_match = bool(my_pid and _norm_pid(ob.place_id) == my_pid)
+            if url_match or pid_match:
+                current_user.trial_blocked = True
+                current_user.trial_ends_at = datetime.now(timezone.utc)
+                trial_blocked = True
+                break
+
     db.commit()
     
     qr_code = db.query(models.QRCode).filter(models.QRCode.business_id == business.id, models.QRCode.is_active == True).first()
@@ -347,6 +439,9 @@ async def complete_onboarding(db: Session = Depends(get_db), current_user: model
         
     return {
         "success": True,
+        "trial_blocked": bool(getattr(current_user, "trial_blocked", False)),
+        "trial_message": "A trial was already used for this business. Choose a plan to continue." if getattr(current_user, "trial_blocked", False) else None,
+        "pricing_url": "/pricing",
         "business": business,
         "qr_code": {
             "id": qr_code.id,

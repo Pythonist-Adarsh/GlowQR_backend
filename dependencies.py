@@ -26,23 +26,36 @@ async def get_current_user(authorization: str = Header(...), db: Session = Depen
     
     from services.subscription_service import ensure_utc
     trial_ends_at = ensure_utc(user.trial_ends_at)
-    if (user.plan or 'expired').lower() == 'trial' and trial_ends_at and trial_ends_at < datetime.now(timezone.utc):
+    if (user.plan or 'expired').lower() == 'trial' and (
+        getattr(user, 'trial_blocked', False)
+        or (trial_ends_at and trial_ends_at < datetime.now(timezone.utc))
+    ):
         user.plan = 'expired'
         db.commit()
     
     return user
+
+def _plan_error_detail(current_user: User, required_plan: str) -> dict:
+    if getattr(current_user, 'trial_blocked', False):
+        return {
+            "error": "trial_blocked",
+            "required_plan": required_plan,
+            "message": "A trial was already used for this business. Choose a plan to continue.",
+            "upgrade_url": "/pricing",
+        }
+    return {
+        "error": "plan_required",
+        "required_plan": required_plan,
+        "message": "Upgrade to Premium (₹2,000/year) to access this feature",
+        "upgrade_url": "/dashboard/subscription",
+    }
 
 def require_basic(current_user: User = Depends(get_current_user)):
     plan = (current_user.plan or 'expired').lower()
     if plan not in ['trial', 'basic', 'premium']:
         raise HTTPException(
             status_code=403,
-            detail={
-                "error": "plan_required",
-                "required_plan": "basic",
-                "message": "Upgrade to Premium (₹2,000/year) to access this feature",
-                "upgrade_url": "/dashboard/subscription"
-            }
+            detail=_plan_error_detail(current_user, "basic"),
         )
     return current_user
 
@@ -51,11 +64,6 @@ def require_premium(current_user: User = Depends(get_current_user)):
     if plan not in ['trial', 'premium']:
         raise HTTPException(
             status_code=403,
-            detail={
-                "error": "plan_required", 
-                "required_plan": "premium",
-                "message": "Upgrade to Premium (₹2,000/year) to access this feature",
-                "upgrade_url": "/dashboard/subscription"
-            }
+            detail=_plan_error_detail(current_user, "premium"),
         )
     return current_user

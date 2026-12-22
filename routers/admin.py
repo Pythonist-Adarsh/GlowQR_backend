@@ -288,6 +288,8 @@ def get_users_list(plan: str = 'all', search: str = '', city: str = 'all', db: S
             "full_name": user.full_name,
             "plan": user.plan,
             "trial_ends_at": user.trial_ends_at,
+            "trial_blocked": bool(getattr(user, "trial_blocked", False)),
+            "duplicate_whatsapp_flag": bool(getattr(user, "duplicate_whatsapp_flag", False)),
             "created_at": user.created_at,
             "business": {
                 "name": business.name if business else None,
@@ -860,6 +862,26 @@ def restore_user(user_id: int, db: Session = Depends(get_db), verified: bool = D
         print(f"Failed to send restore/expired alert: {e}")
         
     return {"message": "User restored and marked as expired"}
+
+
+@router.post("/users/{user_id}/grant-trial")
+def grant_user_trial(user_id: int, db: Session = Depends(get_db), verified: bool = Depends(verify_admin)):
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    now = datetime.now(timezone.utc)
+    user.plan = "trial"
+    user.trial_ends_at = now + timedelta(days=3)
+    user.trial_blocked = False
+    db.add(models.AdminAuditLog(
+        action="grant_trial",
+        target_user_id=user.id,
+        admin_actor="admin",
+        note="Admin granted 3-day trial override",
+    ))
+    db.commit()
+    db.refresh(user)
+    return {"status": "ok", "trial_ends_at": user.trial_ends_at, "trial_blocked": False}
 
 @router.get("/businesses-list")
 def get_businesses_list(db: Session = Depends(get_db), verified: bool = Depends(verify_admin)):

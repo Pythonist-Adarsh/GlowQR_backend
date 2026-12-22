@@ -31,7 +31,10 @@ def get_qr_page_data(slug: str, db: Session = Depends(get_db)):
     plan = owner.plan if owner else "trial"
     from services.subscription_service import ensure_utc
     trial_ends_at = ensure_utc(owner.trial_ends_at) if owner else None
-    if plan == "trial" and trial_ends_at and datetime.now(timezone.utc) > trial_ends_at:
+    if plan == "trial" and (
+        getattr(owner, "trial_blocked", False)
+        or (trial_ends_at and datetime.now(timezone.utc) > trial_ends_at)
+    ):
         plan = "expired"
         
     if plan == "expired":

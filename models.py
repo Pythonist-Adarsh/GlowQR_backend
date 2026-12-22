@@ -21,6 +21,8 @@ class User(Base):
     plan = Column(String, default="trial")
     billing_cycle = Column(String, default="monthly")
     trial_ends_at = Column(DateTime(timezone=True), nullable=True)
+    trial_blocked = Column(Boolean, default=False)
+    duplicate_whatsapp_flag = Column(Boolean, default=False)
     razorpay_customer_id = Column(String, nullable=True)
     
     # Auth Extensions
@@ -106,6 +108,7 @@ class Business(Base):
     nfc_card_id = Column(String(50), nullable=True)
     onboarding_step = Column(Integer, default=0)
     is_onboarded = Column(Boolean, default=False)
+    created_by_admin = Column(Boolean, default=False)
     
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
@@ -464,4 +467,15 @@ class WaitlistLead(Base):
     utm_term = Column(String, nullable=True)
     utm_content = Column(String, nullable=True)
     status = Column(String, nullable=False, default="New")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AdminAuditLog(Base):
+    __tablename__ = "admin_audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    action = Column(String, nullable=False, index=True)
+    target_user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    admin_actor = Column(String, nullable=False, default="admin")
+    note = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
