@@ -40,14 +40,19 @@ def get_plan_config(plan_id: str | None) -> dict:
     return PLANS[plan_id]
 
 
+def ensure_utc(dt: datetime | None) -> datetime | None:
+    """Attach UTC tzinfo if a DB datetime is offset-naive (e.g. from SQLite)."""
+    if dt is not None and dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
 def calculate_new_expiry(user: models.User | None, duration_days: int, now: datetime) -> datetime:
     """Extend from current plan_expires_at on early renewal, otherwise from now."""
     base_date = now
     if user and user.plan not in ("trial", "expired", None) and user.plan_expires_at:
-        current_expiry = user.plan_expires_at
-        if current_expiry.tzinfo is None:
-            current_expiry = current_expiry.replace(tzinfo=timezone.utc)
-        if current_expiry > now:
+        current_expiry = ensure_utc(user.plan_expires_at)
+        if current_expiry and current_expiry > now:
             base_date = current_expiry
     return base_date + timedelta(days=duration_days)
 

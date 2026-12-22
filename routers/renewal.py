@@ -132,7 +132,8 @@ async def cashfree_webhook(request: Request, db: Session = Depends(get_db)):
 def get_renewal_status(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     now = datetime.now(timezone.utc)
     
-    plan_expires_at = current_user.plan_expires_at
+    from services.subscription_service import ensure_utc
+    plan_expires_at = ensure_utc(current_user.plan_expires_at)
     
     is_expired = False
     days_remaining = 0

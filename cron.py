@@ -64,10 +64,9 @@ def run_daily_renewal_jobs():
             is_long_term = user.billing_cycle in ('1-year', '2-year', 'yearly')
             threshold = thirty_days_from_now if is_long_term else seven_days_from_now
             
-            exp = user.plan_expires_at
-            if exp.tzinfo is None:
-                exp = exp.replace(tzinfo=timezone.utc)
-            if exp <= threshold:
+            from services.subscription_service import ensure_utc
+            exp = ensure_utc(user.plan_expires_at)
+            if exp and exp <= threshold:
                 # Send reminder alert
                 expiry_date_str = user.plan_expires_at.strftime("%B %d, %Y") if user.plan_expires_at else "soon"
                 reminder_amount = "₹3,000" if user.billing_cycle == '2-year' else "₹2,000"

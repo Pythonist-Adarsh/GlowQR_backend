@@ -30,8 +30,10 @@ def get_status(db: Session = Depends(get_db), current_user: models.User = Depend
     ).first()
     
     if subscription:
+        from services.subscription_service import ensure_utc
         plan = subscription.plan.lower() if subscription.plan else "basic"
-        if subscription.current_period_end and subscription.current_period_end < datetime.now(timezone.utc):
+        period_end = ensure_utc(subscription.current_period_end)
+        if period_end and period_end < datetime.now(timezone.utc):
             plan = "expired"
 
     return {

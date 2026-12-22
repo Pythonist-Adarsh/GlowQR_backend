@@ -74,7 +74,9 @@ def request_upgrade(data: schemas.UpgradeRequestCreate, db: Session = Depends(ge
 def get_status(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     trial_days = None
     if current_user.plan == 'trial' and current_user.trial_ends_at:
-        trial_days = max((current_user.trial_ends_at - datetime.now(timezone.utc)).days, 0)
+        from services.subscription_service import ensure_utc
+        trial_ends_at = ensure_utc(current_user.trial_ends_at)
+        trial_days = max((trial_ends_at - datetime.now(timezone.utc)).days, 0)
         
     pending = db.query(models.UpgradeRequest).filter(
         models.UpgradeRequest.user_id == current_user.id,

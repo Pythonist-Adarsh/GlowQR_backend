@@ -29,7 +29,9 @@ def get_qr_page_data(slug: str, db: Session = Depends(get_db)):
         
     owner = db.query(models.User).filter(models.User.id == business.owner_id).first()
     plan = owner.plan if owner else "trial"
-    if plan == "trial" and owner.trial_ends_at and datetime.now(timezone.utc) > owner.trial_ends_at:
+    from services.subscription_service import ensure_utc
+    trial_ends_at = ensure_utc(owner.trial_ends_at) if owner else None
+    if plan == "trial" and trial_ends_at and datetime.now(timezone.utc) > trial_ends_at:
         plan = "expired"
         
     if plan == "expired":

@@ -86,7 +86,9 @@ def refresh_token(request: schemas.RefreshTokenRequest, db: Session = Depends(ge
     token_hash = hashlib.sha256(request.refresh_token.encode()).hexdigest()
     rt_record = db.query(models.RefreshToken).filter(models.RefreshToken.token_hash == token_hash).first()
     
-    if not rt_record or rt_record.expires_at < datetime.now(timezone.utc):
+    from services.subscription_service import ensure_utc
+    rt_expires = ensure_utc(rt_record.expires_at) if rt_record else None
+    if not rt_record or (rt_expires and rt_expires < datetime.now(timezone.utc)):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token")
     
     user = db.query(models.User).filter(models.User.id == rt_record.user_id).first()
@@ -129,7 +131,9 @@ def get_me(db: Session = Depends(get_db), current_user: models.User = Depends(ge
     ).order_by(models.Subscription.created_at.desc()).first()
 
     if current_user.plan in ['basic', 'premium']:
-        if sub and sub.status == 'active' and sub.current_period_end < datetime.now(timezone.utc):
+        from services.subscription_service import ensure_utc
+        period_end = ensure_utc(sub.current_period_end) if sub else None
+        if sub and sub.status == 'active' and period_end and period_end < datetime.now(timezone.utc):
             current_user.plan = 'expired'
             sub.status = 'completed'
             db.commit()

@@ -24,7 +24,9 @@ async def get_current_user(authorization: str = Header(...), db: Session = Depen
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found")
     
-    if (user.plan or 'expired').lower() == 'trial' and user.trial_ends_at and user.trial_ends_at < datetime.now(timezone.utc):
+    from services.subscription_service import ensure_utc
+    trial_ends_at = ensure_utc(user.trial_ends_at)
+    if (user.plan or 'expired').lower() == 'trial' and trial_ends_at and trial_ends_at < datetime.now(timezone.utc):
         user.plan = 'expired'
         db.commit()
     
