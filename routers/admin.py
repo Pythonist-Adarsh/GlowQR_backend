@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request, Cookie, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request, Cookie, BackgroundTasks, Body
+from typing import Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from database import get_db
@@ -201,14 +202,43 @@ def get_upgrade_requests(status: str = 'all', db: Session = Depends(get_db), ver
     return {"requests": reqs}
 
 @router.patch("/upgrade/{id}/approve")
-def approve_upgrade_patch(id: int, db: Session = Depends(get_db), verified: bool = Depends(verify_admin)):
+def approve_upgrade_patch(
+    id: int,
+    data: Optional[schemas.AdminApprovePlanRequest] = Body(default=None),
+    db: Session = Depends(get_db),
+    verified: bool = Depends(verify_admin),
+):
     req = db.query(models.UpgradeRequest).filter(models.UpgradeRequest.id == id).first()
     if not req:
         raise HTTPException(status_code=404, detail="Request not found")
     if req.status != 'pending':
         raise HTTPException(status_code=400, detail=f"Request already processed ({req.status})")
-        
-    from services.subscription_service import activate_subscription_from_request
+
+    from services.subscription_service import activate_subscription_from_request, get_plan_config, PLANS, LEGACY_BILLING_DAYS
+
+    req_plan_id = data.plan_id if isinstance(data, schemas.AdminApprovePlanRequest) else None
+
+    has_valid_stored_plan = (
+        req.billing_cycle in PLANS or req.billing_cycle in LEGACY_BILLING_DAYS
+    ) and (req.amount_paid is not None and req.amount_paid > 0)
+
+    if has_valid_stored_plan:
+        if req_plan_id and req_plan_id != req.billing_cycle:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Order already has plan '{req.billing_cycle}' and amount {req.amount_paid}; cannot change to '{req_plan_id}'.",
+            )
+    else:
+        if not req_plan_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Order has no valid plan; please select '1-year' or '2-year'.",
+            )
+        plan_cfg = get_plan_config(req_plan_id)
+        req.plan_requested = plan_cfg["plan"]
+        req.billing_cycle = plan_cfg["plan_id"]
+        req.amount_paid = plan_cfg["amount_paise"]
+
     expires_at = activate_subscription_from_request(req, db)
     
     return {"message": "Approved successfully", "expires_at": expires_at}
@@ -917,71 +947,128 @@ def get_payment_orders(status: str = 'utr_submitted', db: Session = Depends(get_
     return {"orders": orders}
 
 @router.post("/payment-orders/{order_id}/verify")
-def verify_payment_order(order_id: str, db: Session = Depends(get_db), verified: bool = Depends(verify_admin)):
+def verify_payment_order(
+    order_id: str,
+    data: Optional[schemas.AdminApprovePlanRequest] = Body(default=None),
+    db: Session = Depends(get_db),
+    verified: bool = Depends(verify_admin),
+):
     order = db.query(models.PaymentOrder).filter(models.PaymentOrder.id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
     if order.status != 'utr_submitted':
         raise HTTPException(status_code=400, detail=f"Order is not in utr_submitted state (current: {order.status})")
-        
-    order.status = 'verified'
-    now = datetime.now(timezone.utc)
-    order.verified_at = now
-    order.verified_by_admin = "admin" # from verified dependency
-    
-    user = db.query(models.User).join(models.Business, models.Business.owner_id == models.User.id).filter(models.Business.id == order.business_id).first()
-    business = db.query(models.Business).filter(models.Business.id == order.business_id).first()
-    
-    if user:
-        if 'premium' in order.plan_name.lower():
-            plan_req = 'premium'
-        else:
-            plan_req = 'basic'
-            
-        plan_lower = (order.plan_name or '').lower()
-        if '2-year' in plan_lower:
-            billing_cycle = '2-year'
-            expires_at = now + timedelta(days=730)
-        elif '1-year' in plan_lower:
-            billing_cycle = '1-year'
-            expires_at = now + timedelta(days=365)
-        elif 'yearly' in plan_lower:
-            billing_cycle = 'yearly'
-            expires_at = now + timedelta(days=365)
-        elif 'quarterly' in plan_lower:
-            billing_cycle = 'quarterly'
-            expires_at = now + timedelta(days=90)
-        else:
-            billing_cycle = 'monthly'
-            expires_at = now + timedelta(days=30)
-            
-        user.plan = plan_req
-        user.billing_cycle = billing_cycle
-        user.plan_expires_at = expires_at
-        user.renewal_reminder_sent = False
-        
-        # Activate QR codes
-        qr_codes = db.query(models.QRCode).filter(models.QRCode.business_id == business.id).all()
-        for qr in qr_codes:
-            qr.is_active = True
-            
-        sub = models.Subscription(
-            user_id=user.id,
-            plan=plan_req,
-            status='active',
-            current_period_start=now,
-            current_period_end=expires_at,
-            amount_paise=order.amount * 100
+
+    from services.subscription_service import get_plan_config, calculate_new_expiry, PLANS, LEGACY_BILLING_DAYS
+
+    plan_name_lower = (order.plan_name or "").lower()
+    if '2-year' in plan_name_lower:
+        stored_cycle = '2-year'
+        stored_days = PLANS['2-year']['duration_days']
+    elif '1-year' in plan_name_lower:
+        stored_cycle = '1-year'
+        stored_days = PLANS['1-year']['duration_days']
+    elif 'yearly' in plan_name_lower:
+        stored_cycle = 'yearly'
+        stored_days = LEGACY_BILLING_DAYS['yearly']
+    elif 'quarterly' in plan_name_lower:
+        stored_cycle = 'quarterly'
+        stored_days = LEGACY_BILLING_DAYS['quarterly']
+    elif 'monthly' in plan_name_lower:
+        stored_cycle = 'monthly'
+        stored_days = LEGACY_BILLING_DAYS['monthly']
+    else:
+        stored_cycle = None
+        stored_days = None
+
+    has_valid_stored_order = (stored_cycle is not None) and (order.amount is not None and order.amount > 0)
+
+    req_plan_id = data.plan_id if isinstance(data, schemas.AdminApprovePlanRequest) else None
+
+    if has_valid_stored_order:
+        if req_plan_id and req_plan_id != stored_cycle:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Order already has plan '{stored_cycle}' and amount ₹{order.amount}; cannot change to '{req_plan_id}'.",
+            )
+        plan_cfg = None
+    else:
+        if not req_plan_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Order has no valid plan; please select '1-year' or '2-year'.",
+            )
+        plan_cfg = get_plan_config(req_plan_id)
+
+    try:
+        claimed_rows = (
+            db.query(models.PaymentOrder)
+            .filter(
+                models.PaymentOrder.id == order.id,
+                models.PaymentOrder.status == 'utr_submitted',
+            )
+            .update({"status": 'verified'}, synchronize_session=False)
         )
-        db.add(sub)
+        if claimed_rows == 0:
+            db.refresh(order)
+            raise HTTPException(status_code=400, detail=f"Order is not in utr_submitted state (current: {order.status})")
+
+        order.status = 'verified'
+        now = datetime.now(timezone.utc)
+        order.verified_at = now
+        order.verified_by_admin = "admin" # from verified dependency
         
-        # We can simulate sending the activation email if needed
+        user = db.query(models.User).join(models.Business, models.Business.owner_id == models.User.id).filter(models.Business.id == order.business_id).first()
+        business = db.query(models.Business).filter(models.Business.id == order.business_id).first()
+        expires_at = None
+        plan_req = None
+        
+        if user:
+            if plan_cfg:
+                plan_req = plan_cfg["plan"]
+                billing_cycle = plan_cfg["plan_id"]
+                duration_days = plan_cfg["duration_days"]
+                order.amount = plan_cfg["amount_rs"]
+                amount_paise = plan_cfg["amount_paise"]
+            else:
+                plan_req = 'premium' if 'premium' in plan_name_lower else 'basic'
+                billing_cycle = stored_cycle
+                duration_days = stored_days
+                amount_paise = order.amount * 100
+
+            expires_at = calculate_new_expiry(user, duration_days, now)
+                
+            user.plan = plan_req
+            user.billing_cycle = billing_cycle
+            user.plan_expires_at = expires_at
+            user.renewal_reminder_sent = False
+            
+            # Activate QR codes
+            qr_codes = db.query(models.QRCode).filter(models.QRCode.business_id == business.id).all()
+            for qr in qr_codes:
+                qr.is_active = True
+                
+            sub = models.Subscription(
+                user_id=user.id,
+                plan=plan_req,
+                status='active',
+                current_period_start=now,
+                current_period_end=expires_at,
+                amount_paise=amount_paise
+            )
+            db.add(sub)
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        db.refresh(order)
+        raise
+
+    if user and expires_at is not None:
         try:
             send_activation_email(user, business.name, plan_req, expires_at)
         except Exception as e:
             print(f"Failed to send activation email: {e}")
-
-    db.commit()
     
     return {"message": "Payment order verified and plan activated successfully"}
 

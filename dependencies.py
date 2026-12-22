@@ -24,7 +24,9 @@ async def get_current_user(authorization: str = Header(...), db: Session = Depen
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found")
     
-    if (user.plan or 'expired').lower() == 'trial' and user.trial_ends_at and user.trial_ends_at < datetime.now(timezone.utc):
+    from services.subscription_service import ensure_utc
+    trial_ends_at = ensure_utc(user.trial_ends_at)
+    if (user.plan or 'expired').lower() == 'trial' and trial_ends_at and trial_ends_at < datetime.now(timezone.utc):
         user.plan = 'expired'
         db.commit()
     
@@ -38,7 +40,7 @@ def require_basic(current_user: User = Depends(get_current_user)):
             detail={
                 "error": "plan_required",
                 "required_plan": "basic",
-                "message": "Upgrade to Basic ₹199/month to access this feature",
+                "message": "Upgrade to Premium (₹2,000/year) to access this feature",
                 "upgrade_url": "/dashboard/subscription"
             }
         )
@@ -52,7 +54,7 @@ def require_premium(current_user: User = Depends(get_current_user)):
             detail={
                 "error": "plan_required", 
                 "required_plan": "premium",
-                "message": "Upgrade to Premium ₹499/month to access this feature",
+                "message": "Upgrade to Premium (₹2,000/year) to access this feature",
                 "upgrade_url": "/dashboard/subscription"
             }
         )

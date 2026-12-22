@@ -2,8 +2,10 @@ venv/
 __pycache__/
 *.pyc
 .env
+.env.sandbox
 *.db
 scratch/.env
+.env.sandbox
 test_*.py
 check_*.py
 add_*.py

@@ -7,7 +7,8 @@ APP_URL = os.environ.get("APP_URL", "https://glowqr.com")
 ADMIN_EMAIL = "professional.adarsh.00@gmail.com"
 
 def send_upgrade_alert_to_admin(request: dict, approve_url: str, reject_url: str):
-    amount = "Ã¢â€šÂ¹199" if request['plan_requested'] == 'basic' else "Ã¢â€šÂ¹499"
+    amount_rs = request.get('amount_rs', 2000)
+    amount = f"₹{amount_rs:,}"
     resend.Emails.send({
         "from": "GlowQR <hello@glowqr.com>",
         "to": [ADMIN_EMAIL],
@@ -430,7 +431,7 @@ def send_admin_bomb_alert(admin_email: str, business_name: str, alert, owner):
     except Exception as e:
         print(f"Error sending admin bomb alert: {e}")
 
-def send_renewal_reminder_alert(owner_email: str, owner_name: str, plan: str, expiry_date: str, upi_id: str, amount: str = "₹199"):
+def send_renewal_reminder_alert(owner_email: str, owner_name: str, plan: str, expiry_date: str, upi_id: str, amount: str = "₹2,000"):
     html = f"""
     <div style="font-family: sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #e5e7eb; border-radius: 8px;">
         <h2 style="color: #F59E0B;">Reminder: Your GlowQR Plan Expires Soon</h2>
