@@ -30,12 +30,12 @@ LEGACY_BILLING_DAYS = {
 }
 
 
-def get_plan_config(plan_id: str) -> dict:
+def get_plan_config(plan_id: str | None) -> dict:
     """Return server-side pricing config for a valid new plan_id, or raise 400."""
-    if plan_id not in PLANS:
+    if not plan_id or plan_id not in PLANS:
         raise HTTPException(
             status_code=400,
-            detail=f"Invalid plan_id '{plan_id}'. Allowed values: '1-year', '2-year'.",
+            detail="Pricing has been updated. Please refresh the page and try again.",
         )
     return PLANS[plan_id]
 
@@ -57,10 +57,6 @@ def activate_subscription_from_request(req: models.UpgradeRequest, db: Session):
     Activates a subscription based on an UpgradeRequest.
     Sets status to verified, updates user, creates Subscription record, activates QRs, and sends emails.
     """
-    if req.status != 'pending':
-        # Idempotency check: if already processed, don't double-activate.
-        return req.expires_at
-
     if req.billing_cycle in PLANS:
         duration_days = PLANS[req.billing_cycle]["duration_days"]
     elif req.billing_cycle in LEGACY_BILLING_DAYS:
@@ -70,6 +66,19 @@ def activate_subscription_from_request(req: models.UpgradeRequest, db: Session):
             status_code=400,
             detail=f"Unsupported billing_cycle '{req.billing_cycle}' on upgrade request.",
         )
+
+    # Atomic conditional claim prevents concurrent webhook + get_order_status from activating twice.
+    claimed_rows = (
+        db.query(models.UpgradeRequest)
+        .filter(
+            models.UpgradeRequest.id == req.id,
+            models.UpgradeRequest.status == 'pending',
+        )
+        .update({"status": 'verified'}, synchronize_session=False)
+    )
+    if claimed_rows == 0:
+        db.refresh(req)
+        return req.expires_at
 
     req.status = 'verified'
     now = datetime.now(timezone.utc)

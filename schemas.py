@@ -356,7 +356,7 @@ class ContactMessageCreate(BaseModel):
 
 # --- Upgrades ---
 class UpgradeRequestCreate(BaseModel):
-    plan_id: str
+    plan_id: Optional[str] = None
     contact_name: str
     phone: str
     utr_number: Optional[str] = None

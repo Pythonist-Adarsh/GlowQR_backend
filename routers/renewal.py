@@ -19,7 +19,7 @@ from fastapi import Request
 from services.subscription_service import get_plan_config, activate_subscription_from_request
 
 class CashfreeOrderRequest(BaseModel):
-    plan_id: str
+    plan_id: str | None = None
     request_type: str = "renewal"
 
 @router.post("/cashfree/create-order")
