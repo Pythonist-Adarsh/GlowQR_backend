@@ -67,7 +67,8 @@ def create_cashfree_order(data: CashfreeOrderRequest, db: Session = Depends(get_
             "customer_name": current_user.full_name or "Unknown User"
         },
         "order_meta": {
-            "return_url": f"{frontend_url}/payment-success?order_id=GQ-{new_request.id}"
+            "return_url": f"{frontend_url}/payment-success?order_id=GQ-{new_request.id}",
+            **({"notify_url": os.environ["CASHFREE_NOTIFY_URL"]} if os.environ.get("CASHFREE_NOTIFY_URL") else {}),
         }
     }
     
@@ -109,6 +110,7 @@ async def cashfree_webhook(request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Invalid signature")
         
     data = await request.json()
+    print(f"[CASHFREE_WEBHOOK] type={data.get('type')} order_id={data.get('data', {}).get('order', {}).get('order_id')}", flush=True)
     
     if data.get("type") == "PAYMENT_SUCCESS_WEBHOOK":
         order_info = data.get("data", {}).get("order", {})
