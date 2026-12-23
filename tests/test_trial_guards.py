@@ -267,3 +267,49 @@ def test_admin_grant_trial_and_recomplete_not_reblocked():
     db.refresh(u2)
     assert u2.trial_blocked is False
     db.close()
+
+
+def test_grant_trial_refuses_paid_and_handles_double_call_and_ended_states():
+    _, SessionLocal = make_test_db()
+    db = SessionLocal()
+
+    # 1. Refuses active premium and active basic
+    u_prem, _, _ = create_user_and_biz(db, "prem@example.com", plan="premium", trial_days=None, review_url="https://g.page/r/p1", place_id="PP1", whatsapp="9700000001")
+    with pytest.raises(HTTPException) as exc1:
+        grant_user_trial(u_prem.id, db=db, verified=True)
+    assert exc1.value.status_code == 400
+    assert exc1.value.detail == "This user has paid before. Use the renewal flow instead."
+
+    u_basic, _, _ = create_user_and_biz(db, "basic@example.com", plan="basic", trial_days=None, review_url="https://g.page/r/p2", place_id="PP2", whatsapp="9700000002")
+    with pytest.raises(HTTPException) as exc2:
+        grant_user_trial(u_basic.id, db=db, verified=True)
+    assert exc2.value.status_code == 400
+    assert exc2.value.detail == "This user has paid before. Use the renewal flow instead."
+
+    # 2. Refuses expired user who has a verified non-test payment
+    u_paid_exp, _, _ = create_user_and_biz(db, "paidexp@example.com", plan="expired", trial_days=-10, review_url="https://g.page/r/p3", place_id="PP3", whatsapp="9700000003")
+    db.add(models.UpgradeRequest(user_id=u_paid_exp.id, business_name="Paid Exp", contact_name="O", phone="9", email="paidexp@example.com", plan_requested="premium", billing_cycle="1-year", amount_paid=200000, status="verified", is_test=False))
+    db.commit()
+    with pytest.raises(HTTPException) as exc3:
+        grant_user_trial(u_paid_exp.id, db=db, verified=True)
+    assert exc3.value.status_code == 400
+    assert exc3.value.detail == "This user has paid before. Use the renewal flow instead."
+
+    # 3. Works for expired & ended trial; double call resets to now + 3 days (never stacks) and logs previous_plan
+    u_exp, _, _ = create_user_and_biz(db, "exp@example.com", plan="expired", trial_days=-5, review_url="https://g.page/r/e1", place_id="PE1", whatsapp="9700000004")
+    r1 = grant_user_trial(u_exp.id, db=db, verified=True)
+    r2 = grant_user_trial(u_exp.id, db=db, verified=True)
+    db.refresh(u_exp)
+    exp_utc = r2["trial_ends_at"] if r2["trial_ends_at"].tzinfo else r2["trial_ends_at"].replace(tzinfo=timezone.utc)
+    days_left = (exp_utc - datetime.now(timezone.utc)).total_seconds() / 86400.0
+    assert 2.9 < days_left <= 3.05, f"Double call stacked days: {days_left}"
+
+    audits = db.query(models.AdminAuditLog).filter(models.AdminAuditLog.target_user_id == u_exp.id, models.AdminAuditLog.action == "grant_trial").order_by(models.AdminAuditLog.id.asc()).all()
+    assert len(audits) == 2
+    assert "previous_plan=expired" in audits[0].note
+    assert "previous_plan=trial" in audits[1].note
+
+    u_ended, _, _ = create_user_and_biz(db, "ended@example.com", plan="trial", trial_days=-2, review_url="https://g.page/r/e2", place_id="PE2", whatsapp="9700000005")
+    r_end = grant_user_trial(u_ended.id, db=db, verified=True)
+    assert r_end["trial_blocked"] is False
+    db.close()
