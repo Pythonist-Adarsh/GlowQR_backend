@@ -866,10 +866,45 @@ def restore_user(user_id: int, db: Session = Depends(get_db), verified: bool = D
 
 @router.post("/users/{user_id}/grant-trial")
 def grant_user_trial(user_id: int, db: Session = Depends(get_db), verified: bool = Depends(verify_admin)):
+    from services.subscription_service import ensure_utc
+
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+
     now = datetime.now(timezone.utc)
+    prev_plan = (user.plan or "").lower()
+    expires_at = ensure_utc(user.plan_expires_at)
+    is_active_paid_plan = prev_plan in ("basic", "premium") and (expires_at is None or expires_at > now)
+
+    has_verified_ur = db.query(models.UpgradeRequest.id).filter(
+        models.UpgradeRequest.user_id == user.id,
+        models.UpgradeRequest.status == "verified",
+        models.UpgradeRequest.is_test == False,
+    ).first() is not None
+    has_verified_po = (
+        db.query(models.PaymentOrder.id)
+        .join(models.Business, models.Business.id == models.PaymentOrder.business_id)
+        .filter(
+            models.Business.owner_id == user.id,
+            models.PaymentOrder.status == "verified",
+            models.PaymentOrder.is_test == False,
+        )
+        .first()
+        is not None
+    )
+    has_verified_sub = db.query(models.Subscription.id).filter(
+        models.Subscription.user_id == user.id,
+        models.Subscription.is_test == False,
+        models.Subscription.amount_paise > 0,
+    ).first() is not None
+
+    if is_active_paid_plan or has_verified_ur or has_verified_po or has_verified_sub:
+        raise HTTPException(
+            status_code=400,
+            detail="This user has paid before. Use the renewal flow instead.",
+        )
+
     user.plan = "trial"
     user.trial_ends_at = now + timedelta(days=3)
     user.trial_blocked = False
@@ -877,7 +912,7 @@ def grant_user_trial(user_id: int, db: Session = Depends(get_db), verified: bool
         action="grant_trial",
         target_user_id=user.id,
         admin_actor="admin",
-        note="Admin granted 3-day trial override",
+        note=f"Granted by admin; previous_plan={prev_plan or 'none'}",
     ))
     db.commit()
     db.refresh(user)
